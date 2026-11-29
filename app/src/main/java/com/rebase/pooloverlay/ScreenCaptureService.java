@@ -1,0 +1,474 @@
+package com.rebase.pooloverlay;
+
+import android.app.Activity;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ServiceInfo;
+import android.graphics.Bitmap;
+import android.graphics.PixelFormat;
+import android.hardware.display.DisplayManager;
+import android.hardware.display.VirtualDisplay;
+import android.media.Image;
+import android.media.ImageReader;
+import android.media.projection.MediaProjection;
+import android.media.projection.MediaProjectionManager;
+import android.os.Build;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.IBinder;
+import android.os.Looper;
+import android.util.DisplayMetrics;
+import android.view.Gravity;
+import android.view.View;
+import android.view.WindowManager;
+import java.nio.ByteBuffer;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * Local-only foreground service:
+ * - Captures screen via MediaProjection
+ * - Runs VisionGeometryTrajectorySolver on-device (no network/API)
+ * - Renders trajectory lines on pass-through OverlayView
+ * - Renders interactive FloatingModMenuView directly over 8 Ball Pool
+ */
+public final class ScreenCaptureService extends Service {
+    public static final String ACTION_START = "com.rebase.pooloverlay.action.START";
+    public static final String ACTION_STOP = "com.rebase.pooloverlay.action.STOP";
+    public static final String EXTRA_RESULT_CODE = "com.rebase.pooloverlay.extra.RESULT_CODE";
+    public static final String EXTRA_RESULT_DATA = "com.rebase.pooloverlay.extra.RESULT_DATA";
+
+    private static final String CHANNEL_ID = "pool_overlay_channel";
+    private static final int NOTIFICATION_ID = 1001;
+    private static final long MIN_FRAME_INTERVAL_MS = 80L;
+
+    private final AtomicBoolean running = new AtomicBoolean(false);
+    private final AtomicBoolean processingFrame = new AtomicBoolean(false);
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final VisionGeometryTrajectorySolver solver = new VisionGeometryTrajectorySolver();
+
+    private HandlerThread captureThread;
+    private Handler captureHandler;
+    private WindowManager windowManager;
+    private OverlayView overlayView;
+    private FloatingModMenuView modMenuView;
+    private MediaProjectionManager projectionManager;
+    private MediaProjection mediaProjection;
+    private VirtualDisplay virtualDisplay;
+    private ImageReader imageReader;
+    private MediaProjection.Callback projectionCallback;
+
+    private int captureWidth;
+    private int captureHeight;
+    private int captureDpi;
+    private long lastProcessedMs = 0L;
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        windowManager = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
+        projectionManager = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+        createNotificationChannel();
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent == null) {
+            stopSelfCleanly();
+            return START_NOT_STICKY;
+        }
+
+        String action = intent.getAction();
+        if (ACTION_STOP.equals(action)) {
+            stopSelfCleanly();
+            return START_NOT_STICKY;
+        }
+
+        if (!ACTION_START.equals(action)) {
+            return START_NOT_STICKY;
+        }
+
+        int resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED);
+        Intent resultData = intent.getParcelableExtra(EXTRA_RESULT_DATA);
+        if (resultCode != Activity.RESULT_OK || resultData == null) {
+            stopSelfCleanly();
+            return START_NOT_STICKY;
+        }
+
+        startForegroundNotification();
+        stopCaptureAndOverlay();
+
+        if (!initDisplayMetrics()) {
+            stopSelfCleanly();
+            return START_NOT_STICKY;
+        }
+
+        if (!attachOverlayAndModMenu()) {
+            stopSelfCleanly();
+            return START_NOT_STICKY;
+        }
+
+        if (!startProjection(resultCode, resultData)) {
+            stopSelfCleanly();
+            return START_NOT_STICKY;
+        }
+
+        running.set(true);
+        return START_STICKY;
+    }
+
+    private boolean initDisplayMetrics() {
+        DisplayMetrics metrics = getResources().getDisplayMetrics();
+        if (metrics == null || metrics.widthPixels <= 0 || metrics.heightPixels <= 0 || metrics.densityDpi <= 0) {
+            return false;
+        }
+        captureWidth = metrics.widthPixels;
+        captureHeight = metrics.heightPixels;
+        captureDpi = metrics.densityDpi;
+        return true;
+    }
+
+    private boolean attachOverlayAndModMenu() {
+        if (windowManager == null) {
+            return false;
+        }
+        int layoutType = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                : WindowManager.LayoutParams.TYPE_PHONE;
+
+        int canvasFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
+
+        WindowManager.LayoutParams canvasParams = new WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                layoutType,
+                canvasFlags,
+                PixelFormat.TRANSLUCENT
+        );
+        canvasParams.gravity = Gravity.TOP | Gravity.START;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            canvasParams.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        }
+
+        int menuFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
+
+        WindowManager.LayoutParams menuParams = new WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                layoutType,
+                menuFlags,
+                PixelFormat.TRANSLUCENT
+        );
+        menuParams.gravity = Gravity.TOP | Gravity.START;
+        menuParams.x = Math.max(16, (int) (captureWidth * 0.80f));
+        menuParams.y = Math.max(24, (int) (captureHeight * 0.14f));
+
+        OverlayView canvasView = new OverlayView(this);
+        FloatingModMenuView menuView = new FloatingModMenuView(
+                this,
+                windowManager,
+                menuParams,
+                new FloatingModMenuView.Listener() {
+                    @Override
+                    public void onToggleLines(boolean enabled) {
+                        if (overlayView != null) {
+                            overlayView.setLinesEnabled(enabled);
+                        }
+                    }
+
+                    @Override
+                    public void onToggleBounds(boolean showBounds) {
+                        if (overlayView != null) {
+                            overlayView.setShowTableBounds(showBounds);
+                        }
+                    }
+
+                    @Override
+                    public void onCycleBounces(int newBounces) {
+                        TableCalibration updated = solver.getCalibration().withMaxBounces(newBounces);
+                        solver.setCalibration(updated);
+                        if (overlayView != null) {
+                            overlayView.setCalibration(updated);
+                        }
+                    }
+
+                    @Override
+                    public void onAdjustBounds(float dLeft, float dTop, float dRight, float dBottom) {
+                        TableCalibration updated = solver.getCalibration()
+                                .withAdjustedBounds(dLeft, dTop, dRight, dBottom);
+                        solver.setCalibration(updated);
+                        if (overlayView != null) {
+                            overlayView.setCalibration(updated);
+                        }
+                    }
+
+                    @Override
+                    public void onStopService() {
+                        stopSelfCleanly();
+                    }
+                }
+        );
+
+        try {
+            windowManager.addView(canvasView, canvasParams);
+            overlayView = canvasView;
+            windowManager.addView(menuView, menuParams);
+            modMenuView = menuView;
+            return true;
+        } catch (RuntimeException ex) {
+            removeOverlayViews();
+            return false;
+        }
+    }
+
+    private boolean startProjection(int resultCode, Intent resultData) {
+        if (projectionManager == null) {
+            return false;
+        }
+
+        captureThread = new HandlerThread("ScreenCaptureThread");
+        captureThread.start();
+        captureHandler = new Handler(captureThread.getLooper());
+
+        mediaProjection = projectionManager.getMediaProjection(resultCode, resultData);
+        if (mediaProjection == null) {
+            return false;
+        }
+
+        projectionCallback = new MediaProjection.Callback() {
+            @Override
+            public void onStop() {
+                mainHandler.post(() -> stopSelfCleanly());
+            }
+        };
+        mediaProjection.registerCallback(projectionCallback, mainHandler);
+
+        imageReader = ImageReader.newInstance(
+                captureWidth,
+                captureHeight,
+                PixelFormat.RGBA_8888,
+                2
+        );
+        imageReader.setOnImageAvailableListener(this::onImageAvailable, captureHandler);
+
+        virtualDisplay = mediaProjection.createVirtualDisplay(
+                "PoolOverlayDisplay",
+                captureWidth,
+                captureHeight,
+                captureDpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                imageReader.getSurface(),
+                null,
+                captureHandler
+        );
+        return virtualDisplay != null;
+    }
+
+    private void onImageAvailable(ImageReader reader) {
+        if (!running.get() || reader == null) {
+            return;
+        }
+
+        long now = System.currentTimeMillis();
+        if (now - lastProcessedMs < MIN_FRAME_INTERVAL_MS) {
+            Image stale = reader.acquireLatestImage();
+            if (stale != null) {
+                stale.close();
+            }
+            return;
+        }
+
+        if (!processingFrame.compareAndSet(false, true)) {
+            Image busyFrame = reader.acquireLatestImage();
+            if (busyFrame != null) {
+                busyFrame.close();
+            }
+            return;
+        }
+
+        lastProcessedMs = now;
+        Bitmap frameBitmap = null;
+        try (Image image = reader.acquireLatestImage()) {
+            if (image == null || image.getWidth() <= 0 || image.getHeight() <= 0) {
+                return;
+            }
+            frameBitmap = imageToBitmap(image);
+            if (frameBitmap == null) {
+                return;
+            }
+
+            final int viewW = overlayView != null ? overlayView.getWidth() : captureWidth;
+            final int viewH = overlayView != null ? overlayView.getHeight() : captureHeight;
+            final List<TrajectorySegment> computed = solver.solve(frameBitmap, viewW, viewH);
+
+            mainHandler.post(() -> {
+                if (running.get() && overlayView != null) {
+                    overlayView.updateSegments(computed);
+                }
+            });
+        } finally {
+            if (frameBitmap != null && !frameBitmap.isRecycled()) {
+                frameBitmap.recycle();
+            }
+            processingFrame.set(false);
+        }
+    }
+
+    private static Bitmap imageToBitmap(Image image) {
+        Image.Plane[] planes = image.getPlanes();
+        if (planes == null || planes.length == 0) {
+            return null;
+        }
+        Image.Plane plane = planes[0];
+        ByteBuffer buffer = plane.getBuffer();
+        if (buffer == null) {
+            return null;
+        }
+
+        int width = image.getWidth();
+        int height = image.getHeight();
+        int pixelStride = plane.getPixelStride();
+        int rowStride = plane.getRowStride();
+        if (pixelStride <= 0 || rowStride < width * pixelStride) {
+            return null;
+        }
+
+        int rowPadding = rowStride - pixelStride * width;
+        Bitmap rawBitmap = Bitmap.createBitmap(
+                width + rowPadding / pixelStride,
+                height,
+                Bitmap.Config.ARGB_8888
+        );
+        buffer.rewind();
+        rawBitmap.copyPixelsFromBuffer(buffer);
+
+        if (rowPadding == 0) {
+            return rawBitmap;
+        }
+        Bitmap cropped = Bitmap.createBitmap(rawBitmap, 0, 0, width, height);
+        rawBitmap.recycle();
+        return cropped;
+    }
+
+    private void startForegroundNotification() {
+        Notification notification = new Notification.Builder(this, CHANNEL_ID)
+                .setContentTitle("Pool Mod Menu")
+                .setContentText("In-game Mod Menu and offline vision active")
+                .setSmallIcon(android.R.drawable.ic_menu_view)
+                .setOngoing(true)
+                .build();
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            );
+        } else {
+            startForeground(NOTIFICATION_ID, notification);
+        }
+    }
+
+    private void createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationManager manager = getSystemService(NotificationManager.class);
+            if (manager != null) {
+                NotificationChannel channel = new NotificationChannel(
+                        CHANNEL_ID,
+                        "Pool Mod Menu Overlay",
+                        NotificationManager.IMPORTANCE_LOW
+                );
+                manager.createNotificationChannel(channel);
+            }
+        }
+    }
+
+    private void removeOverlayViews() {
+        final View canvasToRemove = overlayView;
+        final View menuToRemove = modMenuView;
+        overlayView = null;
+        modMenuView = null;
+        if (windowManager == null) {
+            return;
+        }
+        Runnable removeRunnable = () -> {
+            if (menuToRemove != null) {
+                try {
+                    windowManager.removeViewImmediate(menuToRemove);
+                } catch (RuntimeException ignored) {
+                }
+            }
+            if (canvasToRemove != null) {
+                try {
+                    windowManager.removeViewImmediate(canvasToRemove);
+                } catch (RuntimeException ignored) {
+                }
+            }
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            removeRunnable.run();
+        } else {
+            mainHandler.post(removeRunnable);
+        }
+    }
+
+    private void stopCaptureAndOverlay() {
+        running.set(false);
+
+        if (virtualDisplay != null) {
+            virtualDisplay.release();
+            virtualDisplay = null;
+        }
+        if (imageReader != null) {
+            imageReader.setOnImageAvailableListener(null, null);
+            imageReader.close();
+            imageReader = null;
+        }
+        if (mediaProjection != null) {
+            if (projectionCallback != null) {
+                mediaProjection.unregisterCallback(projectionCallback);
+                projectionCallback = null;
+            }
+            mediaProjection.stop();
+            mediaProjection = null;
+        }
+        if (captureThread != null) {
+            captureThread.quitSafely();
+            try {
+                captureThread.join(1000L);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+            captureThread = null;
+            captureHandler = null;
+        }
+
+        removeOverlayViews();
+    }
+
+    private void stopSelfCleanly() {
+        stopCaptureAndOverlay();
+        stopForeground(STOP_FOREGROUND_REMOVE);
+        stopSelf();
+    }
+
+    @Override
+    public void onDestroy() {
+        stopCaptureAndOverlay();
+        super.onDestroy();
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+}
