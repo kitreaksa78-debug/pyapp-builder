@@ -1,0 +1,264 @@
+{
+  "image": "images/train/eight_ball_rack_sample.jpg",
+  "image_width": 720,
+  "image_height": 697,
+  "annotation_note": "Manual approximate bounding boxes for the supplied rack image; review before training.",
+  "objects": [
+    {
+      "number": 9,
+      "color": "yellow",
+      "pattern": "stripe",
+      "bbox_xyxy_pixels": [
+        296,
+        87,
+        412,
+        203
+      ],
+      "bbox_xywh_normalized": [
+        0.491667,
+        0.208034,
+        0.161111,
+        0.166428
+      ]
+    },
+    {
+      "number": 7,
+      "color": "maroon",
+      "pattern": "solid",
+      "bbox_xyxy_pixels": [
+        235,
+        182,
+        353,
+        300
+      ],
+      "bbox_xywh_normalized": [
+        0.408333,
+        0.345768,
+        0.163889,
+        0.169297
+      ]
+    },
+    {
+      "number": 12,
+      "color": "purple",
+      "pattern": "stripe",
+      "bbox_xyxy_pixels": [
+        359,
+        180,
+        481,
+        302
+      ],
+      "bbox_xywh_normalized": [
+        0.583333,
+        0.345768,
+        0.169444,
+        0.175036
+      ]
+    },
+    {
+      "number": 15,
+      "color": "maroon",
+      "pattern": "stripe",
+      "bbox_xyxy_pixels": [
+        166,
+        282,
+        292,
+        408
+      ],
+      "bbox_xywh_normalized": [
+        0.318056,
+        0.494978,
+        0.175,
+        0.180775
+      ]
+    },
+    {
+      "number": 8,
+      "color": "black",
+      "pattern": "solid",
+      "bbox_xyxy_pixels": [
+        296,
+        281,
+        424,
+        409
+      ],
+      "bbox_xywh_normalized": [
+        0.5,
+        0.494978,
+        0.177778,
+        0.183644
+      ]
+    },
+    {
+      "number": 1,
+      "color": "yellow",
+      "pattern": "solid",
+      "bbox_xyxy_pixels": [
+        422,
+        283,
+        546,
+        407
+      ],
+      "bbox_xywh_normalized": [
+        0.672222,
+        0.494978,
+        0.172222,
+        0.177905
+      ]
+    },
+    {
+      "number": 6,
+      "color": "green",
+      "pattern": "solid",
+      "bbox_xyxy_pixels": [
+        99,
+        390,
+        223,
+        514
+      ],
+      "bbox_xywh_normalized": [
+        0.223611,
+        0.648494,
+        0.172222,
+        0.177905
+      ]
+    },
+    {
+      "number": 10,
+      "color": "blue",
+      "pattern": "stripe",
+      "bbox_xyxy_pixels": [
+        232,
+        390,
+        356,
+        514
+      ],
+      "bbox_xywh_normalized": [
+        0.408333,
+        0.648494,
+        0.172222,
+        0.177905
+      ]
+    },
+    {
+      "number": 3,
+      "color": "red",
+      "pattern": "solid",
+      "bbox_xyxy_pixels": [
+        358,
+        390,
+        482,
+        514
+      ],
+      "bbox_xywh_normalized": [
+        0.583333,
+        0.648494,
+        0.172222,
+        0.177905
+      ]
+    },
+    {
+      "number": 14,
+      "color": "green",
+      "pattern": "stripe",
+      "bbox_xyxy_pixels": [
+        490,
+        390,
+        614,
+        514
+      ],
+      "bbox_xywh_normalized": [
+        0.766667,
+        0.648494,
+        0.172222,
+        0.177905
+      ]
+    },
+    {
+      "number": 11,
+      "color": "red",
+      "pattern": "stripe",
+      "bbox_xyxy_pixels": [
+        26,
+        501,
+        154,
+        629
+      ],
+      "bbox_xywh_normalized": [
+        0.125,
+        0.810617,
+        0.177778,
+        0.183644
+      ]
+    },
+    {
+      "number": 2,
+      "color": "blue",
+      "pattern": "solid",
+      "bbox_xyxy_pixels": [
+        161,
+        501,
+        289,
+        629
+      ],
+      "bbox_xywh_normalized": [
+        0.3125,
+        0.810617,
+        0.177778,
+        0.183644
+      ]
+    },
+    {
+      "number": 13,
+      "color": "orange",
+      "pattern": "stripe",
+      "bbox_xyxy_pixels": [
+        292,
+        501,
+        420,
+        629
+      ],
+      "bbox_xywh_normalized": [
+        0.494444,
+        0.810617,
+        0.177778,
+        0.183644
+      ]
+    },
+    {
+      "number": 4,
+      "color": "purple",
+      "pattern": "solid",
+      "bbox_xyxy_pixels": [
+        422,
+        501,
+        550,
+        629
+      ],
+      "bbox_xywh_normalized": [
+        0.675,
+        0.810617,
+        0.177778,
+        0.183644
+      ]
+    },
+    {
+      "number": 5,
+      "color": "orange",
+      "pattern": "solid",
+      "bbox_xyxy_pixels": [
+        556,
+        501,
+        684,
+        629
+      ],
+      "bbox_xywh_normalized": [
+        0.861111,
+        0.810617,
+        0.177778,
+        0.183644
+      ]
+    }
+  ],
+  "cue_ball_present": false
+}
