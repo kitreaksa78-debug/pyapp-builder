@@ -1,0 +1,1002 @@
+package com.rebase.pooloverlay;
+
+import android.graphics.Bitmap;
+import android.graphics.Color;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+public final class VisionGeometryTrajectorySolver implements TrajectorySolver {
+    public interface CalibrationUpdateListener {
+        void onCalibrationRefined(TableCalibration updatedCalibration);
+    }
+
+    public static final class Ball {
+        public final float x;
+        public final float y;
+        public final float radius;
+        public final boolean isCue;
+        public final int colorArgb;
+
+        public Ball(float x, float y, float radius, boolean isCue, int colorArgb) {
+            this.x = x;
+            this.y = y;
+            this.radius = radius;
+            this.isCue = isCue;
+            this.colorArgb = colorArgb;
+        }
+    }
+
+    private static final float EPSILON = 1e-4f;
+    private volatile TableCalibration calibration;
+    private volatile CalibrationUpdateListener calibrationListener;
+
+    private float smoothedCueX = Float.NaN;
+    private float smoothedCueY = Float.NaN;
+    private float smoothedDirX = Float.NaN;
+    private float smoothedDirY = Float.NaN;
+
+    public VisionGeometryTrajectorySolver() {
+        this(TableCalibration.fourCornerPreset());
+    }
+
+    public VisionGeometryTrajectorySolver(TableCalibration calibration) {
+        this.calibration = calibration;
+    }
+
+    public void setCalibration(TableCalibration calibration) {
+        if (calibration != null && calibration.isValid()) {
+            this.calibration = calibration;
+        }
+    }
+
+    public void setCalibrationUpdateListener(CalibrationUpdateListener listener) {
+        this.calibrationListener = listener;
+    }
+
+    public TableCalibration getCalibration() {
+        return calibration;
+    }
+
+    @Override
+    public List<TrajectorySegment> solve(Bitmap frame, int overlayWidth, int overlayHeight) {
+        TableCalibration cal = this.calibration;
+        if (frame == null || frame.isRecycled() || overlayWidth <= 0 || overlayHeight <= 0) {
+            resetTracking();
+            return Collections.emptyList();
+        }
+        if (cal == null || !cal.isValid()) {
+            resetTracking();
+            return Collections.emptyList();
+        }
+
+        int frameW = frame.getWidth();
+        int frameH = frame.getHeight();
+        if (frameW < 128 || frameH < 128 || frameW <= frameH) {
+            resetTracking();
+            return Collections.emptyList();
+        }
+
+        TableCalibration fittedCal = cal.fittedToScreen(frameW, frameH);
+        float scaleX = frameW / fittedCal.referenceWidth;
+        float scaleY = frameH / fittedCal.referenceHeight;
+
+        float tableLeft = fittedCal.minX(scaleX);
+        float tableRight = fittedCal.maxX(scaleX);
+        float tableTop = fittedCal.minY(scaleY);
+        float tableBottom = fittedCal.maxY(scaleY);
+
+        int[] fullPixels = new int[frameW * frameH];
+        frame.getPixels(fullPixels, 0, frameW, 0, 0, frameW, frameH);
+
+        if (!fittedCal.locked) {
+            float[] detectedBounds = detectActualTableBounds(
+                    fullPixels, frameW, frameH, tableLeft, tableTop, tableRight, tableBottom
+            );
+            if (detectedBounds != null) {
+                float nLeft = detectedBounds[0];
+                float nTop = detectedBounds[1];
+                float nRight = detectedBounds[2];
+                float nBottom = detectedBounds[3];
+                float tiltY = (nBottom - nTop) * 0.005f;
+                TableCalibration lockedCal = fittedCal.withCorners(
+                        nLeft, nTop + tiltY,
+                        nLeft, nBottom,
+                        nRight, nBottom + tiltY,
+                        nRight, nTop,
+                        frameW, frameH,
+                        true
+                );
+                if (lockedCal.isValid()) {
+                    this.calibration = lockedCal;
+                    fittedCal = lockedCal;
+                    tableLeft = nLeft;
+                    tableTop = nTop;
+                    tableRight = nRight;
+                    tableBottom = nBottom;
+                    CalibrationUpdateListener cb = this.calibrationListener;
+                    if (cb != null) {
+                        cb.onCalibrationRefined(lockedCal);
+                    }
+                }
+            }
+        }
+
+        float playW = tableRight - tableLeft;
+        float playH = tableBottom - tableTop;
+        if (playW <= 24f || playH <= 24f) {
+            resetTracking();
+            return Collections.emptyList();
+        }
+
+        float ballRadius = fittedCal.ballRadiusRatio * playW;
+        int stride = fittedCal.scanStridePx;
+
+        int x0 = Math.max(0, Math.round(tableLeft));
+        int y0 = Math.max(0, Math.round(tableTop));
+        int x1 = Math.min(frameW, Math.round(tableRight));
+        int y1 = Math.min(frameH, Math.round(tableBottom));
+        int roiW = x1 - x0;
+        int roiH = y1 - y0;
+        if (roiW <= 24 || roiH <= 24) {
+            resetTracking();
+            return Collections.emptyList();
+        }
+
+        int[] roiPixels = extractRoi(fullPixels, frameW, x0, y0, roiW, roiH);
+        if (!isPoolTableFeltPresent(roiPixels, roiW, roiH)) {
+            resetTracking();
+            return Collections.emptyList();
+        }
+
+        int[] feltRgb = estimateFeltColor(roiPixels, roiW, roiH);
+        List<Ball> balls = detectPoolBallsOnly(roiPixels, roiW, roiH, x0, y0, feltRgb, ballRadius, stride);
+        Ball rawCue = selectStrictWhiteCueBall(roiPixels, roiW, roiH, x0, y0, balls, feltRgb);
+
+        if (rawCue == null) {
+            resetTracking();
+            return Collections.emptyList();
+        }
+
+        if (Float.isNaN(smoothedCueX)) {
+            smoothedCueX = rawCue.x;
+            smoothedCueY = rawCue.y;
+        } else {
+            float posAlpha = 0.85f;
+            smoothedCueX = smoothedCueX + posAlpha * (rawCue.x - smoothedCueX);
+            smoothedCueY = smoothedCueY + posAlpha * (rawCue.y - smoothedCueY);
+        }
+        Ball cueBall = new Ball(smoothedCueX, smoothedCueY, rawCue.radius, true, rawCue.colorArgb);
+
+        float[] rawDir = detectAimDirection(roiPixels, roiW, roiH, x0, y0, cueBall, feltRgb, ballRadius, balls);
+        if (rawDir != null) {
+            if (Float.isNaN(smoothedDirX)) {
+                smoothedDirX = rawDir[0];
+                smoothedDirY = rawDir[1];
+            } else {
+                float dirAlpha = 0.82f;
+                float nx = smoothedDirX + dirAlpha * (rawDir[0] - smoothedDirX);
+                float ny = smoothedDirY + dirAlpha * (rawDir[1] - smoothedDirY);
+                float nLen = (float) Math.hypot(nx, ny);
+                if (nLen > EPSILON) {
+                    smoothedDirX = nx / nLen;
+                    smoothedDirY = ny / nLen;
+                }
+            }
+        } else {
+            return Collections.emptyList();
+        }
+
+        List<TrajectorySegment> frameSegments = traceTrajectory(
+                cueBall,
+                smoothedDirX,
+                smoothedDirY,
+                balls,
+                tableLeft,
+                tableTop,
+                tableRight,
+                tableBottom,
+                ballRadius,
+                fittedCal.maxBounces
+        );
+
+        if (frameSegments.isEmpty()) {
+            return Collections.emptyList();
+        }
+
+        float viewScaleX = (float) overlayWidth / (float) frameW;
+        float viewScaleY = (float) overlayHeight / (float) frameH;
+        List<TrajectorySegment> scaled = new ArrayList<>(frameSegments.size());
+        for (TrajectorySegment seg : frameSegments) {
+            scaled.add(new TrajectorySegment(
+                    seg.startX * viewScaleX,
+                    seg.startY * viewScaleY,
+                    seg.endX * viewScaleX,
+                    seg.endY * viewScaleY,
+                    seg.kind,
+                    seg.colorArgb
+            ));
+        }
+        return scaled;
+    }
+
+    private void resetTracking() {
+        smoothedCueX = Float.NaN;
+        smoothedCueY = Float.NaN;
+        smoothedDirX = Float.NaN;
+        smoothedDirY = Float.NaN;
+    }
+
+    private static int[] extractRoi(int[] fullPixels, int fullW, int x0, int y0, int roiW, int roiH) {
+        int[] out = new int[roiW * roiH];
+        for (int row = 0; row < roiH; row++) {
+            System.arraycopy(fullPixels, (y0 + row) * fullW + x0, out, row * roiW, roiW);
+        }
+        return out;
+    }
+
+    private static boolean isFeltPixel(int argb) {
+        int r = (argb >> 16) & 0xFF;
+        int g = (argb >> 8) & 0xFF;
+        int b = argb & 0xFF;
+        boolean isBlueTealFelt = (b >= 70) && (g >= 45) && (b - r >= 25) && (g - r >= -10);
+        boolean isGreenFelt = (g >= 85) && (g - r >= 25) && (g - b >= 10);
+        return isBlueTealFelt || isGreenFelt;
+    }
+
+    private static float[] detectActualTableBounds(
+            int[] fullPixels,
+            int w,
+            int h,
+            float hintLeft,
+            float hintTop,
+            float hintRight,
+            float hintBottom) {
+        int searchX0 = Math.max(0, Math.round(Math.min(hintLeft, w * 0.08f)));
+        int searchX1 = Math.min(w - 1, Math.round(Math.max(hintRight, w * 0.92f)));
+        int searchY0 = Math.max(0, Math.round(Math.min(hintTop, h * 0.06f)));
+        int searchY1 = Math.min(h - 1, Math.round(Math.max(hintBottom, h * 0.94f)));
+
+        int midYStart = searchY0 + (searchY1 - searchY0) / 4;
+        int midYEnd = searchY1 - (searchY1 - searchY0) / 4;
+        int midXStart = searchX0 + (searchX1 - searchX0) / 4;
+        int midXEnd = searchX1 - (searchX1 - searchX0) / 4;
+
+        int foundLeft = -1;
+        int foundRight = -1;
+        for (int x = searchX0; x <= searchX1; x += 2) {
+            int feltHits = 0;
+            int samples = 0;
+            for (int y = midYStart; y <= midYEnd; y += 4) {
+                samples++;
+                if (isFeltPixel(fullPixels[y * w + x])) {
+                    feltHits++;
+                }
+            }
+            if (samples > 0 && ((float) feltHits / samples) >= 0.45f) {
+                if (foundLeft < 0) foundLeft = x;
+                foundRight = x;
+            }
+        }
+
+        int foundTop = -1;
+        int foundBottom = -1;
+        for (int y = searchY0; y <= searchY1; y += 2) {
+            int feltHits = 0;
+            int samples = 0;
+            int row = y * w;
+            for (int x = midXStart; x <= midXEnd; x += 4) {
+                samples++;
+                if (isFeltPixel(fullPixels[row + x])) {
+                    feltHits++;
+                }
+            }
+            if (samples > 0 && ((float) feltHits / samples) >= 0.45f) {
+                if (foundTop < 0) foundTop = y;
+                foundBottom = y;
+            }
+        }
+
+        if (foundLeft < 0 || foundRight <= foundLeft || foundTop < 0 || foundBottom <= foundTop) {
+            return null;
+        }
+        float detectedW = foundRight - foundLeft;
+        float detectedH = foundBottom - foundTop;
+        if (detectedW < w * 0.25f || detectedH < h * 0.25f) {
+            return null;
+        }
+        return new float[]{foundLeft, foundTop, foundRight, foundBottom};
+    }
+
+    private static boolean isPoolTableFeltPresent(int[] pixels, int w, int h) {
+        int insetX = Math.max(8, w / 8);
+        int insetY = Math.max(8, h / 8);
+        int step = Math.max(2, Math.min(w, h) / 24);
+
+        int total = 0;
+        int feltCount = 0;
+        for (int y = insetY; y < h - insetY; y += step) {
+            int row = y * w;
+            for (int x = insetX; x < w - insetX; x += step) {
+                total++;
+                if (isFeltPixel(pixels[row + x])) {
+                    feltCount++;
+                }
+            }
+        }
+        return total > 0 && ((float) feltCount / total) >= 0.45f;
+    }
+
+    private static int[] estimateFeltColor(int[] pixels, int w, int h) {
+        long sumR = 0L;
+        long sumG = 0L;
+        long sumB = 0L;
+        int count = 0;
+
+        int insetX = Math.max(8, w / 10);
+        int insetY = Math.max(8, h / 10);
+        int step = Math.max(2, Math.min(w, h) / 28);
+
+        for (int y = insetY; y < h - insetY; y += step) {
+            int row = y * w;
+            for (int x = insetX; x < w - insetX; x += step) {
+                int c = pixels[row + x];
+                sumR += (c >> 16) & 0xFF;
+                sumG += (c >> 8) & 0xFF;
+                sumB += c & 0xFF;
+                count++;
+            }
+        }
+
+        if (count == 0) {
+            return new int[]{24, 110, 145};
+        }
+        return new int[]{
+                (int) (sumR / count),
+                (int) (sumG / count),
+                (int) (sumB / count)
+        };
+    }
+
+    private static boolean hasCircularBallCore(
+            int[] pixels,
+            int w,
+            int h,
+            float localCx,
+            float localCy,
+            float radius,
+            int[] feltRgb) {
+        int rCheck = Math.max(2, Math.round(radius * 0.55f));
+        int xStart = Math.max(0, Math.round(localCx) - rCheck);
+        int xEnd = Math.min(w - 1, Math.round(localCx) + rCheck);
+        int yStart = Math.max(0, Math.round(localCy) - rCheck);
+        int yEnd = Math.min(h - 1, Math.round(localCy) + rCheck);
+
+        int total = 0;
+        int matching = 0;
+        float maxDistSq = rCheck * rCheck;
+
+        for (int py = yStart; py <= yEnd; py++) {
+            float dy = py - localCy;
+            int row = py * w;
+            for (int px = xStart; px <= xEnd; px++) {
+                float dx = px - localCx;
+                if (dx * dx + dy * dy > maxDistSq) {
+                    continue;
+                }
+                total++;
+                int argb = pixels[row + px];
+                int r = (argb >> 16) & 0xFF;
+                int g = (argb >> 8) & 0xFF;
+                int b = argb & 0xFF;
+
+                int dr = r - feltRgb[0];
+                int dg = g - feltRgb[1];
+                int db = b - feltRgb[2];
+                int distSq = dr * dr + dg * dg + db * db;
+                int maxC = Math.max(r, Math.max(g, b));
+                int minC = Math.min(r, Math.min(g, b));
+                boolean isWhite = maxC >= 195 && (maxC - minC) <= 45;
+
+                if (distSq > 2400 || isWhite) {
+                    matching++;
+                }
+            }
+        }
+        return total > 0 && ((float) matching / total) >= 0.55f;
+    }
+
+    private static boolean isStrictWhiteCueBall(
+            int[] roiPixels,
+            int roiW,
+            int roiH,
+            int offsetX,
+            int offsetY,
+            Ball candidate,
+            int[] feltRgb) {
+        float localCx = candidate.x - offsetX;
+        float localCy = candidate.y - offsetY;
+        float rOuter = Math.max(3f, candidate.radius * 0.85f);
+
+        int x0 = Math.max(0, Math.round(localCx - rOuter));
+        int x1 = Math.min(roiW - 1, Math.round(localCx + rOuter));
+        int y0 = Math.max(0, Math.round(localCy - rOuter));
+        int y1 = Math.min(roiH - 1, Math.round(localCy + rOuter));
+
+        int totalSamples = 0;
+        int strictWhiteSamples = 0;
+        int coloredSamples = 0;
+        long sumR = 0L;
+        long sumG = 0L;
+        long sumB = 0L;
+
+        float outerSq = rOuter * rOuter;
+        for (int py = y0; py <= y1; py++) {
+            float dy = py - localCy;
+            int row = py * roiW;
+            for (int px = x0; px <= x1; px++) {
+                float dx = px - localCx;
+                if (dx * dx + dy * dy > outerSq) {
+                    continue;
+                }
+                int argb = roiPixels[row + px];
+                int r = (argb >> 16) & 0xFF;
+                int g = (argb >> 8) & 0xFF;
+                int b = argb & 0xFF;
+
+                int maxC = Math.max(r, Math.max(g, b));
+                int minC = Math.min(r, Math.min(g, b));
+                int chroma = maxC - minC;
+
+                int drFelt = r - feltRgb[0];
+                int dgFelt = g - feltRgb[1];
+                int dbFelt = b - feltRgb[2];
+                int feltDistSq = drFelt * drFelt + dgFelt * dgFelt + dbFelt * dbFelt;
+
+                totalSamples++;
+                sumR += r;
+                sumG += g;
+                sumB += b;
+
+                if (maxC >= 205 && chroma <= 36) {
+                    strictWhiteSamples++;
+                } else if (feltDistSq > 2600 && chroma > 48) {
+                    coloredSamples++;
+                }
+            }
+        }
+
+        if (totalSamples < 4) {
+            return false;
+        }
+        float whiteRatio = (float) strictWhiteSamples / totalSamples;
+        float coloredRatio = (float) coloredSamples / totalSamples;
+
+        float avgR = (float) sumR / totalSamples;
+        float avgG = (float) sumG / totalSamples;
+        float avgB = (float) sumB / totalSamples;
+        float avgMax = Math.max(avgR, Math.max(avgG, avgB));
+        float avgMin = Math.min(avgR, Math.min(avgG, avgB));
+        float avgChroma = avgMax - avgMin;
+
+        return whiteRatio >= 0.62f
+                && coloredRatio <= 0.14f
+                && avgMax >= 195f
+                && avgChroma <= 34f;
+    }
+
+    private static Ball selectStrictWhiteCueBall(
+            int[] roiPixels,
+            int roiW,
+            int roiH,
+            int offsetX,
+            int offsetY,
+            List<Ball> balls,
+            int[] feltRgb) {
+        for (Ball b : balls) {
+            if (!b.isCue) {
+                continue;
+            }
+            if (isStrictWhiteCueBall(roiPixels, roiW, roiH, offsetX, offsetY, b, feltRgb)) {
+                return b;
+            }
+        }
+        return null;
+    }
+
+    private static int sampleBallDominantColor(
+            int[] pixels,
+            int w,
+            int h,
+            int offsetX,
+            int offsetY,
+            float cx,
+            float cy,
+            float radius,
+            int[] feltRgb,
+            boolean isCue) {
+        if (isCue) {
+            return Color.argb(245, 250, 252, 255);
+        }
+
+        int rSearch = Math.max(2, Math.round(radius * 0.78f));
+        int xStart = Math.max(0, Math.round(cx - offsetX) - rSearch);
+        int xEnd = Math.min(w - 1, Math.round(cx - offsetX) + rSearch);
+        int yStart = Math.max(0, Math.round(cy - offsetY) - rSearch);
+        int yEnd = Math.min(h - 1, Math.round(cy - offsetY) + rSearch);
+
+        long sumR = 0L;
+        long sumG = 0L;
+        long sumB = 0L;
+        int samples = 0;
+
+        int feltR = feltRgb[0];
+        int feltG = feltRgb[1];
+        int feltB = feltRgb[2];
+
+        for (int py = yStart; py <= yEnd; py++) {
+            int row = py * w;
+            for (int px = xStart; px <= xEnd; px++) {
+                int argb = pixels[row + px];
+                int r = (argb >> 16) & 0xFF;
+                int g = (argb >> 8) & 0xFF;
+                int b = argb & 0xFF;
+
+                int drFelt = r - feltR;
+                int dgFelt = g - feltG;
+                int dbFelt = b - feltB;
+                int distFelt = drFelt * drFelt + dgFelt * dgFelt + dbFelt * dbFelt;
+
+                int maxC = Math.max(r, Math.max(g, b));
+                int minC = Math.min(r, Math.min(g, b));
+                boolean isSpecularWhite = maxC >= 225 && (maxC - minC) <= 28;
+
+                if (distFelt > 1500 && !isSpecularWhite) {
+                    sumR += r;
+                    sumG += g;
+                    sumB += b;
+                    samples++;
+                }
+            }
+        }
+
+        if (samples == 0) {
+            return Color.argb(250, 255, 215, 25);
+        }
+
+        int r = (int) (sumR / samples);
+        int g = (int) (sumG / samples);
+        int b = (int) (sumB / samples);
+
+        int maxC = Math.max(r, Math.max(g, b));
+        int minC = Math.min(r, Math.min(g, b));
+        if (maxC < 78 && (maxC - minC) < 35) {
+            return Color.argb(250, 95, 100, 120);
+        }
+        if (r >= 175 && g >= 145 && b < 110) {
+            return Color.argb(250, 255, 215, 25);
+        }
+        if (r >= 180 && g >= 80 && g < 155 && b < 95) {
+            return Color.argb(250, 255, 130, 25);
+        }
+        if (r >= 160 && g < 95 && b < 95) {
+            return Color.argb(250, 245, 55, 55);
+        }
+        if (r >= 95 && r < 170 && g < 75 && b < 85) {
+            return Color.argb(250, 185, 45, 70);
+        }
+        if (b >= 115 && r >= 85 && g < 115) {
+            return Color.argb(250, 165, 80, 255);
+        }
+        if (b >= 135 && r < 120 && g < 155) {
+            return Color.argb(250, 50, 155, 255);
+        }
+        if (g >= 120 && r < 125 && b < 135) {
+            return Color.argb(250, 40, 220, 105);
+        }
+
+        int boostMax = Math.max(r, Math.max(g, b));
+        if (boostMax > 0 && boostMax < 210) {
+            float scale = 210f / boostMax;
+            r = Math.min(255, Math.round(r * scale));
+            g = Math.min(255, Math.round(g * scale));
+            b = Math.min(255, Math.round(b * scale));
+        }
+        return Color.argb(250, r, g, b);
+    }
+
+    private static List<Ball> detectPoolBallsOnly(
+            int[] pixels,
+            int w,
+            int h,
+            int offsetX,
+            int offsetY,
+            int[] feltRgb,
+            float expectedRadius,
+            int stride) {
+        int gridW = (w + stride - 1) / stride;
+        int gridH = (h + stride - 1) / stride;
+        boolean[] foreground = new boolean[gridW * gridH];
+        boolean[] pureWhiteMask = new boolean[gridW * gridH];
+
+        int feltR = feltRgb[0];
+        int feltG = feltRgb[1];
+        int feltB = feltRgb[2];
+
+        for (int gy = 0; gy < gridH; gy++) {
+            int py = Math.min(h - 1, gy * stride);
+            int rowOffset = py * w;
+            for (int gx = 0; gx < gridW; gx++) {
+                int px = Math.min(w - 1, gx * stride);
+                int argb = pixels[rowOffset + px];
+                int r = (argb >> 16) & 0xFF;
+                int g = (argb >> 8) & 0xFF;
+                int b = argb & 0xFF;
+
+                int dr = r - feltR;
+                int dg = g - feltG;
+                int db = b - feltB;
+                int colorDistSq = dr * dr + dg * dg + db * db;
+
+                int maxC = Math.max(r, Math.max(g, b));
+                int minC = Math.min(r, Math.min(g, b));
+                boolean isPureWhite = maxC >= 205 && (maxC - minC) <= 36;
+
+                int idx = gy * gridW + gx;
+                if (colorDistSq > 2400 || isPureWhite) {
+                    foreground[idx] = true;
+                    pureWhiteMask[idx] = isPureWhite;
+                }
+            }
+        }
+
+        boolean[] visited = new boolean[gridW * gridH];
+        int[] queue = new int[gridW * gridH];
+        List<Ball> detected = new ArrayList<>();
+
+        float expectedDiameter = Math.max(4f, expectedRadius * 2f);
+        float minDiamPx = expectedDiameter * 0.60f;
+        float maxDiamPx = expectedDiameter * 1.50f;
+
+        float expectedAreaSamples = (float) (Math.PI * expectedRadius * expectedRadius) / (stride * stride);
+        int minSamples = Math.max(3, Math.round(expectedAreaSamples * 0.32f));
+        int maxSamples = Math.max(minSamples + 10, Math.round(expectedAreaSamples * 2.10f));
+
+        for (int start = 0; start < foreground.length; start++) {
+            if (!foreground[start] || visited[start]) {
+                continue;
+            }
+
+            int head = 0;
+            int tail = 0;
+            queue[tail++] = start;
+            visited[start] = true;
+
+            long sumX = 0L;
+            long sumY = 0L;
+            int whiteCount = 0;
+            int minGx = Integer.MAX_VALUE;
+            int maxGx = Integer.MIN_VALUE;
+            int minGy = Integer.MAX_VALUE;
+            int maxGy = Integer.MIN_VALUE;
+
+            while (head < tail) {
+                int cur = queue[head++];
+                int cy = cur / gridW;
+                int cx = cur - cy * gridW;
+
+                sumX += cx;
+                sumY += cy;
+                if (pureWhiteMask[cur]) {
+                    whiteCount++;
+                }
+                if (cx < minGx) minGx = cx;
+                if (cx > maxGx) maxGx = cx;
+                if (cy < minGy) minGy = cy;
+                if (cy > maxGy) maxGy = cy;
+
+                for (int ny = cy - 1; ny <= cy + 1; ny++) {
+                    if (ny < 0 || ny >= gridH) continue;
+                    for (int nx = cx - 1; nx <= cx + 1; nx++) {
+                        if (nx < 0 || nx >= gridW) continue;
+                        int nIdx = ny * gridW + nx;
+                        if (foreground[nIdx] && !visited[nIdx]) {
+                            visited[nIdx] = true;
+                            queue[tail++] = nIdx;
+                        }
+                    }
+                }
+            }
+
+            if (tail < minSamples || tail > maxSamples) {
+                continue;
+            }
+
+            float boxW = (maxGx - minGx + 1) * stride;
+            float boxH = (maxGy - minGy + 1) * stride;
+            if (boxW < minDiamPx || boxW > maxDiamPx || boxH < minDiamPx || boxH > maxDiamPx) {
+                continue;
+            }
+
+            float aspect = boxW / Math.max(1f, boxH);
+            if (aspect < 0.70f || aspect > 1.40f) {
+                continue;
+            }
+
+            float localCx = ((float) sumX / tail) * stride;
+            float localCy = ((float) sumY / tail) * stride;
+            if (!hasCircularBallCore(pixels, w, h, localCx, localCy, expectedRadius, feltRgb)) {
+                continue;
+            }
+
+            float centerX = offsetX + localCx;
+            float centerY = offsetY + localCy;
+            float whiteRatio = (float) whiteCount / tail;
+            boolean isCue = whiteRatio >= 0.62f;
+            int colorArgb = sampleBallDominantColor(
+                    pixels, w, h, offsetX, offsetY, centerX, centerY, expectedRadius, feltRgb, isCue
+            );
+
+            detected.add(new Ball(centerX, centerY, expectedRadius, isCue, colorArgb));
+        }
+
+        return detected;
+    }
+
+    private static float[] detectAimDirection(
+            int[] pixels,
+            int w,
+            int h,
+            int offsetX,
+            int offsetY,
+            Ball cueBall,
+            int[] feltRgb,
+            float ballRadius,
+            List<Ball> balls) {
+        float localCx = cueBall.x - offsetX;
+        float localCy = cueBall.y - offsetY;
+
+        float innerR = ballRadius * 1.15f;
+        float outerR = ballRadius * 11.0f;
+        int radialSteps = 36;
+        int angleBins = 720;
+
+        float bestScore = 0f;
+        double bestAngle = Double.NaN;
+
+        for (int i = 0; i < angleBins; i++) {
+            double theta = (2.0 * Math.PI * i) / angleBins;
+            float cos = (float) Math.cos(theta);
+            float sin = (float) Math.sin(theta);
+
+            float score = 0f;
+            int validSamples = 0;
+            for (int s = 0; s < radialSteps; s++) {
+                float t = (float) s / (radialSteps - 1);
+                float r = innerR + t * (outerR - innerR);
+                int px = Math.round(localCx + cos * r);
+                int py = Math.round(localCy + sin * r);
+                if (px < 0 || px >= w || py < 0 || py >= h) {
+                    break;
+                }
+                int argb = pixels[py * w + px];
+                int red = (argb >> 16) & 0xFF;
+                int green = (argb >> 8) & 0xFF;
+                int blue = argb & 0xFF;
+
+                int maxC = Math.max(red, Math.max(green, blue));
+                int minC = Math.min(red, Math.min(green, blue));
+                int dr = red - feltRgb[0];
+                int dg = green - feltRgb[1];
+                int db = blue - feltRgb[2];
+                int contrastSq = dr * dr + dg * dg + db * db;
+
+                if ((maxC >= 180 && (maxC - minC) <= 65 && contrastSq > 2200) || contrastSq > 6500) {
+                    score += 1.0f;
+                }
+                validSamples++;
+            }
+
+            if (validSamples >= 5 && score > bestScore) {
+                bestScore = score;
+                bestAngle = theta;
+            }
+        }
+
+        if (!Double.isNaN(bestAngle) && bestScore >= 2.5f) {
+            return new float[]{(float) Math.cos(bestAngle), (float) Math.sin(bestAngle)};
+        }
+
+        Ball nearest = null;
+        float bestDistSq = Float.POSITIVE_INFINITY;
+        for (Ball b : balls) {
+            if (b == cueBall || b.isCue) continue;
+            float dx = b.x - cueBall.x;
+            float dy = b.y - cueBall.y;
+            float dSq = dx * dx + dy * dy;
+            if (dSq > 16f && dSq < bestDistSq) {
+                bestDistSq = dSq;
+                nearest = b;
+            }
+        }
+        if (nearest != null) {
+            float dx = nearest.x - cueBall.x;
+            float dy = nearest.y - cueBall.y;
+            float len = (float) Math.hypot(dx, dy);
+            if (len > EPSILON) {
+                return new float[]{dx / len, dy / len};
+            }
+        }
+        return null;
+    }
+
+    public static List<TrajectorySegment> traceTrajectory(
+            Ball cueBall,
+            float dirX,
+            float dirY,
+            List<Ball> allBalls,
+            float left,
+            float top,
+            float right,
+            float bottom,
+            float ballRadius,
+            int maxBounces) {
+        float len = (float) Math.hypot(dirX, dirY);
+        if (!Float.isFinite(len) || len < EPSILON) {
+            return Collections.emptyList();
+        }
+
+        float dx = dirX / len;
+        float dy = dirY / len;
+        float curX = cueBall.x;
+        float curY = cueBall.y;
+
+        float minX = left + ballRadius;
+        float maxX = right - ballRadius;
+        float minY = top + ballRadius;
+        float maxY = bottom - ballRadius;
+        if (maxX <= minX || maxY <= minY) {
+            return Collections.emptyList();
+        }
+
+        List<TrajectorySegment> segments = new ArrayList<>();
+        int cueColor = cueBall.colorArgb != 0 ? cueBall.colorArgb : Color.argb(245, 250, 252, 255);
+
+        for (int bounce = 0; bounce <= maxBounces; bounce++) {
+            float tWall = Float.POSITIVE_INFINITY;
+            float wallNx = 0f;
+            float wallNy = 0f;
+
+            if (dx > EPSILON) {
+                float tx = (maxX - curX) / dx;
+                if (tx >= 0f && tx < tWall) {
+                    tWall = tx;
+                    wallNx = -1f;
+                    wallNy = 0f;
+                }
+            } else if (dx < -EPSILON) {
+                float tx = (minX - curX) / dx;
+                if (tx >= 0f && tx < tWall) {
+                    tWall = tx;
+                    wallNx = 1f;
+                    wallNy = 0f;
+                }
+            }
+
+            if (dy > EPSILON) {
+                float ty = (maxY - curY) / dy;
+                if (ty >= 0f && ty < tWall) {
+                    tWall = ty;
+                    wallNx = 0f;
+                    wallNy = -1f;
+                }
+            } else if (dy < -EPSILON) {
+                float ty = (minY - curY) / dy;
+                if (ty >= 0f && ty < tWall) {
+                    tWall = ty;
+                    wallNx = 0f;
+                    wallNy = 1f;
+                }
+            }
+
+            float tBall = Float.POSITIVE_INFINITY;
+            Ball hitBall = null;
+            float combinedR = ballRadius * 2.15f;
+            float combinedRSq = combinedR * combinedR;
+
+            for (Ball target : allBalls) {
+                if (target == cueBall || target.isCue) {
+                    continue;
+                }
+                float ocX = curX - target.x;
+                float ocY = curY - target.y;
+                float bHalf = ocX * dx + ocY * dy;
+                if (bHalf >= 0f) {
+                    continue;
+                }
+                float c = ocX * ocX + ocY * ocY - combinedRSq;
+                float disc = bHalf * bHalf - c;
+                if (disc < 0f) {
+                    continue;
+                }
+                float tHit = -bHalf - (float) Math.sqrt(disc);
+                if (tHit >= 0f && tHit < tBall) {
+                    tBall = tHit;
+                    hitBall = target;
+                }
+            }
+
+            TrajectorySegment.Kind segKind = bounce == 0
+                    ? TrajectorySegment.Kind.PRIMARY_AIM
+                    : TrajectorySegment.Kind.CUSHION_REFLECTION;
+            int cueSegColor = bounce == 0 ? cueColor : Color.argb(240, 0, 210, 255);
+
+            if (hitBall != null && tBall <= tWall) {
+                float ghostX = curX + dx * tBall;
+                float ghostY = curY + dy * tBall;
+                int contactedBallColor = hitBall.colorArgb != 0
+                        ? hitBall.colorArgb
+                        : Color.argb(250, 255, 215, 25);
+
+                segments.add(new TrajectorySegment(curX, curY, ghostX, ghostY, segKind, contactedBallColor));
+
+                float impX = hitBall.x - ghostX;
+                float impY = hitBall.y - ghostY;
+                float impLen = (float) Math.hypot(impX, impY);
+                if (impLen > EPSILON) {
+                    float nx = impX / impLen;
+                    float ny = impY / impLen;
+                    segments.add(new TrajectorySegment(
+                            hitBall.x,
+                            hitBall.y,
+                            hitBall.x + nx * (ballRadius * 16f),
+                            hitBall.y + ny * (ballRadius * 16f),
+                            TrajectorySegment.Kind.OBJECT_BALL_PATH,
+                            contactedBallColor
+                    ));
+
+                    float dot = dx * nx + dy * ny;
+                    float tangX = dx - dot * nx;
+                    float tangY = dy - dot * ny;
+                    float tangLen = (float) Math.hypot(tangX, tangY);
+                    if (tangLen > EPSILON) {
+                        tangX /= tangLen;
+                        tangY /= tangLen;
+                        segments.add(new TrajectorySegment(
+                                ghostX,
+                                ghostY,
+                                ghostX + tangX * (ballRadius * 10f),
+                                ghostY + tangY * (ballRadius * 10f),
+                                TrajectorySegment.Kind.CUSHION_REFLECTION,
+                                contactedBallColor
+                        ));
+                    }
+                }
+                break;
+            }
+
+            if (!Float.isFinite(tWall) || tWall <= EPSILON) {
+                break;
+            }
+
+            float hitX = curX + dx * tWall;
+            float hitY = curY + dy * tWall;
+            segments.add(new TrajectorySegment(curX, curY, hitX, hitY, segKind, cueSegColor));
+
+            float dot = dx * wallNx + dy * wallNy;
+            dx = dx - 2f * dot * wallNx;
+            dy = dy - 2f * dot * wallNy;
+            float refLen = (float) Math.hypot(dx, dy);
+            if (refLen < EPSILON) {
+                break;
+            }
+            dx /= refLen;
+            dy /= refLen;
+
+            curX = hitX + dx * 0.5f;
+            curY = hitY + dy * 0.5f;
+        }
+
+        return segments;
+    }
+}
