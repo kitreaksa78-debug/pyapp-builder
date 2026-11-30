@@ -1,0 +1,31 @@
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+}
+android {
+    namespace = "com.poolaim.fourcorner"
+    compileSdk = 35
+    defaultConfig {
+        applicationId = "com.poolaim.fourcorner"
+        minSdk = 26
+        targetSdk = 35
+        versionCode = 6
+        versionName = "8.0-six-point-calibration-prototype"
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    kotlinOptions { jvmTarget = "17" }
+}
+
+// PyApp Builder: Kotlin 1.8+ merged jdk7/jdk8 into kotlin-stdlib.
+configurations.all {
+    resolutionStrategy.eachDependency {
+        if (requested.group == "org.jetbrains.kotlin" &&
+                (requested.name == "kotlin-stdlib-jdk7" ||
+                 requested.name == "kotlin-stdlib-jdk8")) {
+            useVersion("1.8.22")
+        }
+    }
+}
