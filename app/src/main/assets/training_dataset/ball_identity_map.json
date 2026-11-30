@@ -1,0 +1,62 @@
+{
+  "1": {
+    "color": "yellow",
+    "pattern": "solid"
+  },
+  "2": {
+    "color": "blue",
+    "pattern": "solid"
+  },
+  "3": {
+    "color": "red",
+    "pattern": "solid"
+  },
+  "4": {
+    "color": "purple",
+    "pattern": "solid"
+  },
+  "5": {
+    "color": "orange",
+    "pattern": "solid"
+  },
+  "6": {
+    "color": "green",
+    "pattern": "solid"
+  },
+  "7": {
+    "color": "maroon",
+    "pattern": "solid"
+  },
+  "8": {
+    "color": "black",
+    "pattern": "solid"
+  },
+  "9": {
+    "color": "yellow",
+    "pattern": "stripe"
+  },
+  "10": {
+    "color": "blue",
+    "pattern": "stripe"
+  },
+  "11": {
+    "color": "red",
+    "pattern": "stripe"
+  },
+  "12": {
+    "color": "purple",
+    "pattern": "stripe"
+  },
+  "13": {
+    "color": "orange",
+    "pattern": "stripe"
+  },
+  "14": {
+    "color": "green",
+    "pattern": "stripe"
+  },
+  "15": {
+    "color": "maroon",
+    "pattern": "stripe"
+  }
+}
