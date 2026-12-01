@@ -179,6 +179,26 @@ jobs:
           find . -name AndroidManifest.xml -not -path "*/build/*" | head -1 | grep -q . || (echo "::error::missing AndroidManifest.xml" && ls -A | head -20 && exit 1)
           echo "project files: $(find . -type f -not -path './.git/*' | wc -l)"
 
+      - name: Align Kotlin JVM target
+        if: steps.kind.outputs.type == 'android'
+        run: |
+          set -e
+          # Kotlin 17 ទល់ Java 1.8 → "Inconsistent JVM-target compatibility" — កូដល្អ
+          # តែ build បរាជ័យមុនពេល compile (គ្មាន file:line ឲ្យបង្ហាញ)។ ដាក់ toolchain 17
+          # ឲ្យត្រូវគ្នា ដើម្បីឲ្យ error ពិតរបស់កូដចេញមកជា file:line:column។
+          for f in $(grep -rls "org.jetbrains.kotlin.android" --include=build.gradle --include=build.gradle.kts . 2>/dev/null); do
+            if grep -q "apply false" "$f"; then
+              continue
+            fi
+            if grep -qE "jvmTarget|jvmToolchain" "$f"; then
+              echo "jvmTarget មានស្រាប់: $f"
+              continue
+            fi
+            printf '\n// PyApp Builder: JVM target ត្រូវគ្នា (Java 17 ↔ Kotlin 17)\nkotlin { jvmToolchain(17) }\n' >> "$f"
+            echo "jvmToolchain(17) → $f"
+            grep -A2 "compileOptions" "$f" | head -3 || true
+          done
+
       - name: Pick gradle command
         if: steps.kind.outputs.type == 'android'
         run: |
