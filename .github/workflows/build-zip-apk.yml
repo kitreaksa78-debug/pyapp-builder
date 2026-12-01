@@ -32,18 +32,110 @@ jobs:
           cmdline-tools-version: "11076708"
           packages: "platform-tools platforms;android-34 platforms;android-35 platforms;android-36 build-tools;34.0.0 build-tools;36.0.0"
 
+      - name: Fix permissions from ZIP
+        run: |
+          # ZIP ពី Windows/ឧបករណ៍ផ្សេង បាត់ exec bit → "Permission denied" ពេល build
+          chmod -R u+rwX . || true
+          find . -type f \( -name "gradlew" -o -name "*.sh" \) -exec chmod +x {} + || true
+          git config --global --add safe.directory "$GITHUB_WORKSPACE" || true
+          mkdir -p out
+          test -w out && echo "out/ writable" || echo "::warning::out/ មិនអាចសរសេរ"
+
+      - name: Hoist nested project root
+        run: |
+          set -e
+          # ចុច «បង្កើត APK» ជាមួយ ZIP/export ដែលដាក់ project ក្នុង folder មួយក្រោម
+          # (MyApp/settings.gradle) → CI ត្រូវការ file នៅ root ដូច្នេះលើកវាឡើងលើ
+          # មុនពេលរកប្រភេទ project។ បើនៅ root ស្រាប់ → គ្មានអ្វីផ្លាស់ប្តូរទេ។
+          has_root() {
+            [ -f settings.gradle ] || [ -f settings.gradle.kts ] || \
+            [ -f build.gradle ] || [ -f build.gradle.kts ] || \
+            [ -f pubspec.yaml ] || [ -f package.json ] || \
+            [ -f project.godot ] || [ -f ProjectSettings/ProjectVersion.txt ] || \
+            [ -f index.html ] || [ -f buildozer.spec ]
+          }
+          marker_in() {
+            [ -f "$1/settings.gradle" ] || [ -f "$1/settings.gradle.kts" ] || \
+            [ -f "$1/build.gradle" ] || [ -f "$1/build.gradle.kts" ] || \
+            [ -f "$1/pubspec.yaml" ] || [ -f "$1/project.godot" ] || \
+            [ -f "$1/ProjectVersion.txt" ] || [ -f "$1/package.json" ] || \
+            [ -f "$1/index.html" ] || [ -f "$1/buildozer.spec" ]
+          }
+          if has_root; then
+            echo "project root: (repo root)"
+            exit 0
+          fi
+          ROOT=""
+          while IFS= read -r d; do
+            if marker_in "$d"; then ROOT="$d"; break; fi
+          done <<EOF
+          $(find . -maxdepth 3 -mindepth 1 -type d -not -path './.git*' -not -path './.github*' -not -path './signing*' | sort)
+          EOF
+          if [ -z "$ROOT" ]; then
+            echo "គ្មាន root ក្រោម ៣ ជាន់ — បន្តដូចដើម"
+            exit 0
+          fi
+          echo "លើក project root ពី $ROOT ឡើង root របស់ repo"
+          shopt -s dotglob nullglob
+          for f in "$ROOT"/*; do
+            name=$(basename "$f")
+            if [ -e "./$name" ]; then
+              echo "រក្សា $name ដែលមានស្រាប់ (មិនសរសេរជំនួស)"
+            else
+              mv "$f" ./
+            fi
+          done
+          rmdir "$ROOT" 2>/dev/null || true
+          ls -A | head -20
+
       - name: Detect project type
         id: kind
         run: |
           set -e
-          TYPE=android
-          if [ -f pubspec.yaml ]; then
-            TYPE=flutter
-          elif [ -f package.json ] && grep -Eq '"(react-native|expo)"' package.json; then
-            TYPE=reactnative
+          # .pyapp-build.json ➜ "type" របស់អ្នកប្រើ ឈ្នះការស្វែងរកស្ថ័យប្រវត្តិ
+          DECL=$(python3 -c 'import json;print((json.load(open(".pyapp-build.json")).get("type") or "").strip().lower())' 2>/dev/null || true)
+          TYPE=""
+          case "$DECL" in
+            android|flutter|reactnative|python|web|godot|unity) TYPE="$DECL" ;;
+          esac
+          if [ -z "$TYPE" ]; then
+            if [ -f project.godot ]; then
+              TYPE=godot
+            elif [ -f ProjectSettings/ProjectVersion.txt ]; then
+              TYPE=unity
+            elif ls ./*.uproject >/dev/null 2>&1; then
+              TYPE=unreal
+            elif [ -f pubspec.yaml ]; then
+              TYPE=flutter
+            elif [ -f package.json ] && grep -Eq '"(react-native|expo)"' package.json; then
+              TYPE=reactnative
+            elif [ -f buildozer.spec ] || { [ -f main.py ] && [ ! -f settings.gradle ] && [ ! -f settings.gradle.kts ] && [ ! -f index.html ]; }; then
+              TYPE=python
+            elif [ -f settings.gradle ] || [ -f settings.gradle.kts ] || [ -f build.gradle ] || [ -f build.gradle.kts ]; then
+              TYPE=android
+            elif [ -f .pyapp-build.json ] && python3 -c 'import json,sys; sys.exit(0 if json.load(open(".pyapp-build.json")).get("build_command") else 1)'; then
+              TYPE=custom
+            elif [ -f index.html ]; then
+              TYPE=web
+            else
+              TYPE=android
+            fi
           fi
           echo "type=$TYPE" >> "$GITHUB_OUTPUT"
           echo "project type: $TYPE"
+
+      # Web/HTML5 និង Unreal ត្រូវការដំណោះស្រាយផ្សេង — ប្រាប់ឲ្យច្បាស់ ជាងបរាជ័យស្ងាត់
+      - name: Web/HTML5 needs WebView wrapper
+        if: steps.kind.outputs.type == 'web'
+        run: |
+          echo "::error::Web/HTML5 ZIP ត្រូវឆ្លងកាត់ «ZIP → Build APK» ក្នុង IDE — server បង្កើត WebView shell ឲ្យស្វ័យប្រវត្តិ"
+          exit 1
+
+      - name: Unreal Engine is not buildable here
+        if: steps.kind.outputs.type == 'unreal'
+        run: |
+          echo "::error::Unreal Engine (.uproject) ត្រូវការ Unreal Engine + Epic account — cloud build នេះមិនគាំទ្រ។ ប្រើ build_command ក្នុង .pyapp-build.json (custom) ជំនួស"
+          exit 1
 
       # Flutter/RN មកជាមួយ wrapper របស់ខ្លួន — setup-gradle រកតែ build របស់ Android
       - name: Set up Gradle 8.14.3
@@ -56,27 +148,44 @@ jobs:
         if: steps.kind.outputs.type != 'android'
         run: |
           set -e
+          # គ្មាន .pyapp-build.json ក៏មិនត្រូវបរាជ័យ — ប្រើឈ្មោះ/package លំនាំដើម
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import json
-          meta = json.load(open(".pyapp-build.json", encoding="utf-8"))
+          import json, pathlib
+          meta = {}
+          try:
+              data = json.loads(pathlib.Path(".pyapp-build.json").read_text(encoding="utf-8"))
+              meta = data if isinstance(data, dict) else {}
+          except (OSError, ValueError):
+              meta = {}
           for key in ("package", "title", "name", "org", "version", "artifact"):
-              print("%s=%s" % (key, meta.get(key, "")))
+              value = str(meta.get(key, "") or "").replace("\n", " ")
+              print("%s=%s" % (key, value))
           PY
 
       - name: Validate project files
         if: steps.kind.outputs.type == 'android'
         run: |
           set -e
-          test -f settings.gradle -o -f settings.gradle.kts || (echo "::error::missing settings.gradle(.kts)" && exit 1)
-          test -f build.gradle -o -f build.gradle.kts || (echo "::error::missing build.gradle(.kts)" && exit 1)
-          find . -name AndroidManifest.xml -not -path "*/build/*" | head -1 | grep -q . || (echo "::error::missing AndroidManifest.xml" && exit 1)
+          if ! { [ -f settings.gradle ] || [ -f settings.gradle.kts ]; }; then
+            echo "::error::missing settings.gradle(.kts) — មិនមែន Gradle project នៅ root ទេ"
+            echo "file នៅ root:"; ls -A | head -20
+            exit 1
+          fi
+          if ! { [ -f build.gradle ] || [ -f build.gradle.kts ]; }; then
+            echo "::error::missing build.gradle(.kts)"
+            echo "file នៅ root:"; ls -A | head -20
+            exit 1
+          fi
+          find . -name AndroidManifest.xml -not -path "*/build/*" | head -1 | grep -q . || (echo "::error::missing AndroidManifest.xml" && ls -A | head -20 && exit 1)
           echo "project files: $(find . -type f -not -path './.git/*' | wc -l)"
 
       - name: Pick gradle command
         if: steps.kind.outputs.type == 'android'
         run: |
           # wrapper ត្រូវមាន Gradle ≥ 8.13 សម្រាប់ AGP 8.13; បើចាស់ជាងនេះប្រើ Gradle 8.14.3 ដែលដំឡើងរួច
-          if [ -f gradlew ] && { [ -f gradle/wrapper/gradle-wrapper.jar ] || [ -f app/gradle/wrapper/gradle-wrapper.jar ]; }; then
+          # រក wrapper jar គ្រប់ module (ZIP ខ្លះដាក់ក្នុង app/); បាត់ jar → ប្រើ Gradle ដំឡើងរួច
+          WRAPPER_JAR=$(find . -name gradle-wrapper.jar -not -path "*/build/*" -not -path "./.git/*" | head -1)
+          if [ -f gradlew ] && [ -n "$WRAPPER_JAR" ]; then
             VER=$(grep -oE 'gradle-[0-9]+(\.[0-9]+)+-(bin|all)' gradle/wrapper/gradle-wrapper.properties 2>/dev/null | head -1 | sed -E 's/gradle-([0-9.]+)-(bin|all)/\1/')
             if [ -n "$VER" ] && [ "$(printf '%s\n8.13\n' "$VER" | sort -V | head -1)" = "8.13" ]; then
               chmod +x gradlew
@@ -87,23 +196,62 @@ jobs:
           fi
           [ -n "${GRADLE_CMD:-}" ] || echo "GRADLE_CMD=gradle" >> "$GITHUB_ENV"
 
+      - name: Prepare debug keystore
+        if: steps.kind.outputs.type == 'android'
+        run: |
+          set -e
+          # project ដែល import ចូលអាចគ្មាន signing/debug.p12 → បង្កើតឲ្យ (កុំឲ្យ sign បរាជ័យ
+          # ទោះកូដ compile បាន)
+          mkdir -p signing
+          if [ ! -f signing/debug.p12 ]; then
+            keytool -genkeypair -v -keystore signing/debug.p12 -storetype PKCS12 \
+              -alias androiddebugkey -storepass android -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1
+            echo "created signing/debug.p12"
+          else
+            echo "signing/debug.p12 already present"
+          fi
+
       - name: Build APK
         if: steps.kind.outputs.type == 'android'
         run: |
           set -o pipefail
-          $GRADLE_CMD assembleDebug --no-daemon --stacktrace --console=plain 2>&1 | tee build.log
+          # .pyapp-build.json អាចកំណត់ gradle_task ផ្សេង (assembleRelease, custom task…)
+          TASK=$(python3 -c 'import json;print(json.load(open(".pyapp-build.json")).get("gradle_task") or "assembleDebug")' 2>/dev/null || echo assembleDebug)
+          ARTIFACT=$(python3 -c 'import json;print(json.load(open(".pyapp-build.json")).get("artifact") or "apk")' 2>/dev/null || echo apk)
+          echo "gradle task: $TASK (artifact: $ARTIFACT)"
+          $GRADLE_CMD "$TASK" --no-daemon --stacktrace --console=plain 2>&1 | tee build.log
+          # AAB ត្រូវបានចង់ តែ build.gradle គ្មាន release signing → bundleRelease អាចបរាជ័យ
+          # ដូច្នេះវាមិនធ្វើឲ្យ build ទាំងមូលបរាជ័យទេ; APK នៅតែបាន
+          if [ "$ARTIFACT" = "aab" ] || [ "$ARTIFACT" = "both" ]; then
+            $GRADLE_CMD bundleRelease --no-daemon --stacktrace --console=plain 2>&1 | tee -a build.log \
+              || echo "::warning::bundleRelease មិនជោគជ័យ — បន្តជាមួយ APK"
+          fi
 
       - name: Align and sign APK
         if: steps.kind.outputs.type == 'android'
         run: |
           set -e
-          APK=$(find . -path "*/build/outputs/apk/*.apk" -not -path "./out/*" -print | head -1)
+          # signed APK សិន បើមាន; បើគ្មានយក unsigned (flavor ច្រើន/ឈ្មោះផ្សេង)
+          APK=$(find . -path "*/build/outputs/apk/*.apk" -not -path "./out/*" -not -name "*-unsigned.apk" -print 2>/dev/null | head -1)
+          [ -n "$APK" ] || APK=$(find . -path "*/build/outputs/apk/*.apk" -not -path "./out/*" -print 2>/dev/null | head -1)
           test -n "$APK" || (echo "::error::no APK to align/sign" && exit 1)
+          echo "APK source: $APK"
           BT="$ANDROID_HOME/build-tools/36.0.0"
+          KS=signing/debug.p12
+          if [ ! -f "$KS" ]; then
+            KS="$HOME/.android/debug.keystore"
+            mkdir -p "$HOME/.android"
+            keytool -genkeypair -v -keystore "$KS" -storetype PKCS12 \
+              -alias androiddebugkey -storepass android -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1
+          fi
           mkdir -p out
           "$BT/zipalign" -f -p 4 "$APK" out/app-unaligned.apk
           # v1 ជួយ OEM/Android ចាស់; v2/v3 សម្រាប់ Android 7+
-          "$BT/apksigner" sign --ks signing/debug.p12 --ks-pass pass:android \
+          "$BT/apksigner" sign --ks "$KS" --ks-pass pass:android \
             --ks-key-alias androiddebugkey --v1-signing-enabled true \
             --v2-signing-enabled true --v3-signing-enabled true \
             --out out/app.apk out/app-unaligned.apk
@@ -133,6 +281,7 @@ jobs:
           rm -rf .flutter_seed
           python3 - "$PKG" "$TITLE" <<'PY'
           import pathlib, re, sys
+          sys.path.insert(0, ".pyapp-tools")
 
           pkg, title = sys.argv[1], sys.argv[2]
           path = pathlib.Path("android/app/build.gradle.kts")
@@ -222,6 +371,197 @@ jobs:
             cp android/app/build/outputs/bundle/release/app-release.aab out/app.aab
           fi
 
+      - name: Godot — install engine + export templates
+        if: steps.kind.outputs.type == 'godot'
+        run: |
+          set -eo pipefail
+          # អាន version ពី project.godot (config/features) → ទាញ engine ដូចគ្នា
+          VER=$(python3 - <<'PY'
+          import re
+          txt = open("project.godot", encoding="utf-8", errors="replace").read()
+          m = re.search(r'config/features\s*=\s*PackedStringArray\(\s*"([0-9]+(?:\.[0-9]+)+)"', txt)
+          print(m.group(1) if m else "4.3")
+          PY
+          )
+          echo "Godot $VER"
+          BASE="https://github.com/godotengine/godot-builds/releases/download/${VER}-stable"
+          curl -fsSL "$BASE/Godot_v${VER}-stable_linux.x86_64.zip" -o /tmp/godot.zip
+          unzip -q -o /tmp/godot.zip -d /tmp/godot-bin
+          GODOT=$(find /tmp/godot-bin -maxdepth 1 -name 'Godot_v*' -type f | head -1)
+          test -n "$GODOT" || (echo "::error::រកមិនឃើញ Godot binary" && exit 1)
+          chmod +x "$GODOT"
+          curl -fsSL "$BASE/Godot_v${VER}-stable_export_templates.tpz" -o /tmp/tpl.tpz
+          TPL="$HOME/.local/share/godot/export_templates/${VER}.stable"
+          mkdir -p "$TPL"
+          unzip -q -o /tmp/tpl.tpz -d /tmp/tpl
+          cp -a /tmp/tpl/templates/. "$TPL"/
+          echo "GODOT_PATH=$GODOT" >> "$GITHUB_ENV"
+          echo "GODOT_VERSION=$VER" >> "$GITHUB_ENV"
+          ls "$TPL" | head -8
+
+      - name: Godot — export APK
+        if: steps.kind.outputs.type == 'godot'
+        run: |
+          set -eo pipefail
+          # debug keystore — Godot sign APK debug ដោយខ្លួនឯង
+          mkdir -p "$HOME/.android"
+          if [ ! -f "$HOME/.android/debug.keystore" ]; then
+            keytool -genkeypair -v -keystore "$HOME/.android/debug.keystore" \
+              -storetype PKCS12 -alias androiddebugkey -storepass android \
+              -keypass android -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1
+          fi
+          {
+            echo "GODOT_ANDROID_KEYSTORE_DEBUG_PATH=$HOME/.android/debug.keystore"
+            echo "GODOT_ANDROID_KEYSTORE_DEBUG_USER=androiddebugkey"
+            echo "GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD=android"
+          } >> "$GITHUB_ENV"
+          export GODOT_ANDROID_KEYSTORE_DEBUG_PATH="$HOME/.android/debug.keystore"
+          export GODOT_ANDROID_KEYSTORE_DEBUG_USER=androiddebugkey
+          export GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD=android
+          # Android preset — ប្រើរបស់អ្នកប្រើ ឬបង្កើតថ្មី (prebuilt template, មិនត្រូវការ gradle build)
+          PRESET=$(python3 - <<'PY'
+          import json, pathlib, re
+          meta = {}
+          try:
+              meta = json.loads(pathlib.Path(".pyapp-build.json").read_text(encoding="utf-8"))
+          except (OSError, ValueError):
+              meta = {}
+          pkg = str(meta.get("package") or "org.pyapp.zipbuild")
+          title = str(meta.get("title") or meta.get("name") or "Godot Game")
+          path = pathlib.Path("export_presets.cfg")
+          text = path.read_text(encoding="utf-8") if path.exists() else ""
+          name = ""
+          for idx in re.findall(r"\[preset\.(\d+)\]", text):
+              block = re.search(r"\[preset\.%s\](.*?)(?=\[preset\.|\Z)" % idx, text, re.S)
+              if block and re.search(r'platform\s*=\s*"Android"', block.group(1)):
+                  q = re.search(r'^name\s*=\s*"([^"]*)"', block.group(1), re.M)
+                  name = q.group(1) if q else ""
+                  break
+          if not name:
+              name = "Android"
+              n = str(len(re.findall(r"\[preset\.(\d+)\]", text)))
+              entry = (
+                  "[preset.%s]\nname=\"Android\"\nplatform=\"Android\"\nrunnable=true\n"
+                  "dedicated_server=false\ncustom_features=\"\"\nexport_filter=\"all_resources\"\n"
+                  "include_filter=\"\"\nexclude_filter=\"\"\nexport_path=\"out/app.apk\"\n"
+                  "encryption_include_filters=\"\"\nencryption_exclude_filters=\"\"\n"
+                  "encrypt_pck=false\nencrypt_directory=false\n"
+                  "[preset.%s.options]\n"
+                  "custom_template/debug=\"\"\ncustom_template/release=\"\"\n"
+                  "gradle_build/use_gradle_build=false\n"
+                  "package/unique_name=\"%s\"\npackage/name=\"%s\"\npackage/signed=true\n"
+                  "architectures/armeabi-v7a=true\narchitectures/arm64-v8a=true\n"
+                  "version/code=1\nversion/name=\"1.0\"\n" % (n, n, pkg, title)
+              )
+              if text and not text.endswith("\n"):
+                  text += "\n"
+              path.write_text(text + ("\n" if text else "") + entry, encoding="utf-8")
+          print(name)
+          PY
+          )
+          echo "android preset: $PRESET"
+          mkdir -p out
+          # import cache (.godot/) មុន export — បើគ្មាន ext_resource បាត់
+          "$GODOT_PATH" --headless --path . --editor --quit 2>&1 | tail -5 || true
+          "$GODOT_PATH" --headless --path . --export-debug "$PRESET" out/app.apk 2>&1 | tee build.log
+          test -s out/app.apk || (echo "::error::Godot export មិនបង្កើត APK — មើល build.log" && exit 1)
+          ls -l out/app.apk
+
+      - name: Unity — check license
+        if: steps.kind.outputs.type == 'unity'
+        run: |
+          if [ -z "${{ secrets.UNITY_LICENSE }}" ] && [ -z "${{ secrets.UNITY_SERIAL }}" ]; then
+            echo "::error::Unity project ត្រូវការ license — ដាក់ secret UNITY_LICENSE (ឬ UNITY_SERIAL + UNITY_EMAIL + UNITY_PASSWORD) ក្នុង repo Settings → Secrets"
+            exit 1
+          fi
+
+      - name: Unity — build APK
+        if: steps.kind.outputs.type == 'unity'
+        uses: game-ci/unity-builder@v4
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+          UNITY_SERIAL: ${{ secrets.UNITY_SERIAL }}
+        with:
+          targetPlatform: Android
+          androidExportType: androidPackage
+          androidTargetArchitectures: ARM64
+
+      - name: Unity — collect APK
+        if: steps.kind.outputs.type == 'unity'
+        run: |
+          set -e
+          mkdir -p out
+          APK=$(find build -name "*.apk" 2>/dev/null | head -1)
+          test -n "$APK" || (echo "::error::Unity build មិនបង្កើត APK" && exit 1)
+          cp "$APK" out/app.apk
+          echo "APK source: $APK"
+
+      - name: Set up Python buildozer
+        if: steps.kind.outputs.type == 'python'
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install --upgrade buildozer cython
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+
+      - name: Build Python artifacts (buildozer)
+        if: steps.kind.outputs.type == 'python'
+        run: |
+          set -o pipefail
+          if [ ! -f buildozer.spec ]; then
+            cat > buildozer.spec <<'SPEC'
+          [app]
+          title = PyApp
+          package.name = pyapp
+          package.domain = org.pyapp
+          source.dir = .
+          source.include_exts = py,png,jpg,kv,atlas,json
+          version = 1.0
+          requirements = python3
+          orientation = portrait
+          android.permissions = INTERNET
+          [buildozer]
+          log_level = 2
+          warn_on_root = 1
+          SPEC
+          fi
+          buildozer -v android debug 2>&1 | tee build.log
+          mkdir -p out
+          APK=$(find bin -name "*.apk" -print 2>/dev/null | head -1)
+          test -n "$APK" || (echo "::error::buildozer មិនបង្កើត APK" && exit 1)
+          cp "$APK" out/app.apk
+          echo "APK source: $APK"
+
+      - name: Run custom build command
+        if: steps.kind.outputs.type == 'custom'
+        run: |
+          set -o pipefail
+          CMD=$(python3 -c 'import json;print(json.load(open(".pyapp-build.json")).get("build_command") or "")')
+          test -n "$CMD" || (echo "::error::build_command ទទេ" && exit 1)
+          echo "custom build: $CMD"
+          bash -lc "$CMD" 2>&1 | tee build.log
+          mkdir -p out
+          if [ ! -f out/app.apk ]; then
+            GLOB=$(python3 -c 'import json;print(json.load(open(".pyapp-build.json")).get("artifact_glob") or "**/*.apk")')
+            APK=$(find . -path "*/build/outputs/*" -prune -o -name "*.apk" -print 2>/dev/null | head -1)
+            test -n "$APK" || APK=$(ls -1 $GLOB 2>/dev/null | head -1)
+            test -n "$APK" || (echo "::error::custom build មិនបង្កើត APK" && exit 1)
+            cp "$APK" out/app.apk
+            echo "APK source: $APK"
+          fi
+
+      - name: Summarize build errors
+        if: failure()
+        run: |
+          touch build.log
+          ERR=$(grep -nE "(^|[^A-Za-z])error:|error: |FAILURE:|What went wrong|Execution failed|Permission denied" build.log | head -20 || true)
+          if [ -n "$ERR" ]; then
+            echo "::error::build បរាជ័យ — មូលហេតុពី log:"
+            echo "$ERR"
+          fi
+
       - name: Collect artifacts
         if: always()
         run: |
@@ -239,6 +579,14 @@ jobs:
               echo "APK: $APK"
             else
               echo "::warning::no APK produced"
+            fi
+          fi
+          # AAB ពី bundleRelease (Android/Flutter/RN) → release publish បាន
+          if [ ! -f out/app.aab ]; then
+            AAB=$(find . -path "*/build/outputs/bundle/*/*.aab" -not -path "./out/*" -print 2>/dev/null | head -1)
+            if [ -n "$AAB" ]; then
+              cp "$AAB" out/app.aab
+              echo "AAB: $AAB"
             fi
           fi
           ls -l out || true
@@ -260,7 +608,7 @@ jobs:
         with:
           tag_name: ${{ inputs.tag }}
           name: ${{ inputs.tag }}
-          body: "APK/AAB ពី project របស់អ្នក — Android (Gradle), Flutter (Flutter SDK) ឬ React Native (Expo)។"
+          body: "APK/AAB ពី project របស់អ្នក — Android (Gradle), Flutter, React Native (Expo), Python (buildozer), Godot, Unity ឬ Web/HTML5 (WebView)។"
           files: |
             out/app.apk
             out/app.aab
