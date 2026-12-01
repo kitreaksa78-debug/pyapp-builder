@@ -99,7 +99,7 @@
               <option value="kotlin">Native Kotlin</option>
               <option value="java">Native Java</option>
               <option value="ndk">Native C/C++ (NDK + CMake)</option>
-              <option value="python">Python (Chaquopy)</option>
+              <option value="python">Python (ChaquoPy)</option>
               <option value="flutter">Flutter (Dart + SDK)</option>
               <option value="reactnative">React Native (Expo + SDK)</option>
             </select>
@@ -215,6 +215,35 @@ window.IDE_CONFIG = {
   ghReady: {{ 'true' if gh_ready else 'false' }},
   repo: {{ repo|tojson }}
 };
+</script>
+<script>
+/* job បាត់ពី server (Render ចាប់ផ្ដើមឡើងវិញ ឬ deploy ថ្មី) → Flask ត្រឡប់ 404
+   ជាភាសាអង់គ្លេស «The requested URL was not found…» ដែលធ្វើឲ្យអ្នកប្រើយល់ខុស
+   ថាជា error កូដ។ បំប្លែងជាសារខ្មែរច្បាស់លាស់ មុន ide.js អាន។ */
+(function () {
+  var EN = 'The requested URL was not found on the server';
+  var KM = 'job នេះបាត់ពី server (Render ចាប់ផ្ដើមឡើងវិញ ឬ deploy ថ្មី)។ '
+         + 'ចុច «បង្កើត APK» ម្ដងទៀត — build ចាស់បាត់ហើយ។';
+  var orig = window.fetch;
+  window.fetch = function (url) {
+    var u = String((url && url.url) || url || '');
+    var res = orig.apply(this, arguments);
+    if (u.indexOf('/api/jobs/') === -1) return res;
+    return res.then(function (r) {
+      if (r.ok) return r;
+      return r.text().then(function (txt) {
+        var body = {ok: false, expired: true, logs: '', problems: [], error: KM};
+        try {
+          var j = JSON.parse(txt);
+          if (j && j.error && String(j.error).indexOf(EN) === -1) body.error = j.error;
+        } catch (e) { /* HTML 404 → ប្រើសារខ្មែរ */ }
+        return new Response(JSON.stringify(body), {
+          status: r.status, headers: {'Content-Type': 'application/json'}
+        });
+      });
+    });
+  };
+})();
 </script>
 <script src="https://cdn.jsdelivr.net/npm/monaco-editor@0.52.2/min/vs/loader.js"></script>
 <script src="{{ url_for('static', filename='ide/ide.js') }}?v={{ v }}"></script>
