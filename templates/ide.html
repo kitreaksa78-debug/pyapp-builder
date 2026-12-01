@@ -217,27 +217,96 @@ window.IDE_CONFIG = {
 };
 </script>
 <script>
-/* job បាត់ពី server (Render ចាប់ផ្ដើមឡើងវិញ ឬ deploy ថ្មី) → Flask ត្រឡប់ 404
-   ជាភាសាអង់គ្លេស «The requested URL was not found…» ដែលធ្វើឲ្យអ្នកប្រើយល់ខុស
-   ថាជា error កូដ។ បំប្លែងជាសារខ្មែរច្បាស់លាស់ មុន ide.js អាន។ */
+/* ── Build panel: ទីតាំង error ពិត (file:line:column) + សារខ្មែរពេល job បាត់ ──
+   1) `/api/jobs/…` 404 (Render restart/deploy) → សារខ្មែរជំនួស 404 អង់គ្លេស
+   2) problems ខ្វះ column ឬទទេ → យកបន្ទាត់ `e: file:///…kt:45:12 msg` ពី log ផ្ទាល់
+      ដូច្នេះផ្ទាំង Build បង្ហាញ `src/main/java/…/MainActivity.kt:45:12 · Unresolved reference: …` */
 (function () {
-  var EN = 'The requested URL was not found on the server';
-  var KM = 'job នេះបាត់ពី server (Render ចាប់ផ្ដើមឡើងវិញ ឬ deploy ថ្មី)។ '
-         + 'ចុច «បង្កើត APK» ម្ដងទៀត — build ចាស់បាត់ហើយ។';
+  var EN404 = 'The requested URL was not found on the server';
+  var KM_LOST = 'job នេះបាត់ពី server (Render ចាប់ផ្ដើមឡើងវិញ ឬ deploy ថ្មី)។ '
+              + 'ចុច «បង្កើត APK» ម្ដងទៀត — build ចាស់បាត់ហើយ។';
+  var EXT = 'kt|kts|java|xml|gradle|c|cc|cpp|h|hpp';
+  var RE_E = new RegExp('^[ew]:\\s+file:\\/\\/(.+?):(\\d+):(\\d+)\\s+(.+)$');
+  var RE_J = new RegExp('^(.+?\\.(?:' + EXT + ')):(\\d+):\\s*(error|warning|note):\\s*(.+)$');
+
+  function shortPath(p) {
+    p = String(p || '').replace(/\\/g, '/');
+    var i = p.lastIndexOf('/src/');
+    if (i >= 0) return p.slice(i + 1);
+    i = p.lastIndexOf('/app/');
+    if (i >= 0) return p.slice(i + 1);
+    var parts = p.split('/');
+    return parts[parts.length - 1] || p;
+  }
+
+  function fromLogs(text) {
+    var out = [], seen = {};
+    var lines = String(text || '').replace(/\r/g, '').split('\n');
+    for (var i = 0; i < lines.length && out.length < 40; i++) {
+      var l = lines[i].replace(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+Z\s?/, '').trim();
+      if (!l) continue;
+      var m = RE_E.exec(l), sev, file, ln, col, msg;
+      if (m) {
+        sev = l.charAt(0) === 'w' ? 'warning' : 'error';
+        file = shortPath(m[1]); ln = +m[2]; col = +m[3]; msg = m[4];
+      } else if ((m = RE_J.exec(l))) {
+        sev = m[3] === 'warning' ? 'warning' : 'error';
+        file = shortPath(m[1]); ln = +m[2]; col = 0; msg = m[4];
+      } else { continue; }
+      msg = msg.replace(/^(?:error|warning|note):\s*/, '').trim();
+      if (!msg || msg.indexOf('BUILD ') === 0) continue;
+      var key = file + '|' + ln + '|' + msg;
+      if (seen[key]) continue;
+      seen[key] = 1;
+      out.push({file: file, line: ln, column: col, severity: sev, message: msg});
+    }
+    return out;
+  }
+
+  function enrich(j) {
+    var problems = Array.isArray(j.problems) ? j.problems : [];
+    var parsed = fromLogs(j.logs);
+    var byLine = {};
+    parsed.forEach(function (q) { byLine[q.file + ':' + q.line] = q; });
+    problems.forEach(function (p) {
+      var hit = byLine[p.file + ':' + p.line];
+      if (!hit) {
+        var base = String(p.file || '').split('/').pop();
+        for (var i = 0; i < parsed.length; i++) {
+          var q = parsed[i];
+          if (q.line === p.line && q.file.split('/').pop() === base) { hit = q; break; }
+        }
+      }
+      if (hit && hit.column && String(p.line).indexOf(':') === -1) p.line = p.line + ':' + hit.column;
+    });
+    if (!problems.length && parsed.length) j.problems = parsed;
+    return j;
+  }
+
   var orig = window.fetch;
   window.fetch = function (url) {
     var u = String((url && url.url) || url || '');
-    var res = orig.apply(this, arguments);
-    if (u.indexOf('/api/jobs/') === -1) return res;
-    return res.then(function (r) {
-      if (r.ok) return r;
+    var pending = orig.apply(this, arguments);
+    if (u.indexOf('/api/jobs/') === -1) return pending;
+    return pending.then(function (r) {
+      if (!r.ok) {
+        return r.text().then(function (txt) {
+          var body = {ok: false, expired: true, logs: '', problems: [], error: KM_LOST};
+          try {
+            var bad = JSON.parse(txt);
+            if (bad && bad.error && String(bad.error).indexOf(EN404) === -1) body.error = bad.error;
+          } catch (e) { /* HTML 404 → ប្រើសារខ្មែរ */ }
+          return new Response(JSON.stringify(body), {
+            status: r.status, headers: {'Content-Type': 'application/json'}
+          });
+        });
+      }
+      if (u.indexOf('/logs') === -1) return r;
       return r.text().then(function (txt) {
-        var body = {ok: false, expired: true, logs: '', problems: [], error: KM};
-        try {
-          var j = JSON.parse(txt);
-          if (j && j.error && String(j.error).indexOf(EN) === -1) body.error = j.error;
-        } catch (e) { /* HTML 404 → ប្រើសារខ្មែរ */ }
-        return new Response(JSON.stringify(body), {
+        var j;
+        try { j = JSON.parse(txt); } catch (e) { return r; }
+        try { enrich(j); } catch (e2) { /* រក្សា payload ដើម */ }
+        return new Response(JSON.stringify(j), {
           status: r.status, headers: {'Content-Type': 'application/json'}
         });
       });
