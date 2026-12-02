@@ -1,0 +1,9 @@
+Build compatibility fix
+
+This project is aligned to Gradle 8.14.3:
+- Android Gradle Plugin: 8.13.2
+- Kotlin Gradle Plugin: 2.2.21
+- compileSdk DSL uses compileSdk = 36 for AGP 8.x compatibility
+- Removed the unused KSP plugin declaration/application
+
+Use JDK 17. The Gradle wrapper and GitHub Actions workflow use Gradle 8.14.3.
