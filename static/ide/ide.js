@@ -1385,6 +1385,7 @@
   // ZIP ធំ → upload ទៅ server ដោយផ្ទាល់ (ZIP→APK ទ្រាំបាន 200MB) មិនបញ្ជូន file
   // ត្រឡប់មក editor ទេ — បើធ្វើដូច្នេះ browser/worker នឹងអស់ memory។
   function buildZipOnServer(file) {
+    openPanel('build');
     if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
     renderProblems([]);
     $('buildLog').textContent = ''; $('buildLog').hidden = true;
