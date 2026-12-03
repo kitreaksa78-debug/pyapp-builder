@@ -1575,11 +1575,22 @@
     if (parts.length <= 4) return p;
     return parts[0] + '/…/' + parts.slice(-2).join('/');
   }
+  // log dump/header (=====, ##[…, timestamp, ANSI) មិនមែន error ពិត — មិនបង្ហាញ
+  var PROBLEM_NOISE = /=====|##\[|\x1b\[|\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/;
+  function realProblems(items) {
+    return (Array.isArray(items) ? items : []).map(function (p) {
+      var m = String((p && p.message) || '').replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').trim();
+      if (!m || m.length > 600 || PROBLEM_NOISE.test(m)) return null;
+      return {file: p.file || '', line: p.line || 0,
+              severity: p.severity === 'warning' ? 'warning' : 'error', message: m};
+    }).filter(Boolean);
+  }
   function renderProblems(items) {
     var host = $('problems');
     if (!host) return;
     host.innerHTML = '';
-    if (!items || !items.length) { host.hidden = true; return; }
+    items = realProblems(items);
+    if (!items.length) { host.hidden = true; return; }
     host.hidden = false;
     items.forEach(function (p) {
       var row = document.createElement('div');
@@ -1606,14 +1617,17 @@
     apiJson('GET', '/api/jobs/' + jobId + '/logs', null, 2)
       .then(function (res) { return res.j; })
       .then(function (j) {
-        var items = j.problems || [];
+        var items = realProblems(j.problems);
         renderProblems(items);
         var log = $('buildLog');
         log.hidden = false;
         if (!items.length) {
           // parse មិនឃើញ file:line → យកបន្ទាត់ error ដែលអានបានពី log
-          var raw = String(j.logs || '').split('\n').filter(function (l) {
-            return /error|FAILURE:|What went wrong|Execution failed|BUILD FAILED/i.test(l);
+          var raw = String(j.logs || '').split('\n').map(function (l) {
+            return l.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').trim();
+          }).filter(function (l) {
+            return l && !PROBLEM_NOISE.test(l) &&
+              /error|FAILURE:|What went wrong|Execution failed|BUILD FAILED/i.test(l);
           }).slice(-8);
           log.textContent = raw.length ? raw.join('\n')
             : (j.note || 'គ្មាន log — មើល log ក្នុង GitHub');

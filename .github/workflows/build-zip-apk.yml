@@ -856,10 +856,17 @@ jobs:
         if: failure()
         run: |
           touch build.log
-          ERR=$(grep -nE "(^|[^A-Za-z])error:|error: |FAILURE:|What went wrong|Execution failed|Permission denied|ERROR:" build.log | head -20 || true)
-          if [ -n "$ERR" ]; then
+          # បង្ហាញមូលហេតុ Gradle ពិត (មិន echo លទ្ធផល grep ដែលមាន prefix «31:» —
+          # វាមើលទៅដូច header «* What went wrong:» ហើយធ្វើឲ្យ UI យក log ព្រុសមកបង្ហាញ)
+          if grep -q '^\* What went wrong:' build.log; then
             echo "::error::build បរាជ័យ — មូលហេតុពី log:"
-            echo "$ERR"
+            sed -n '/^\* What went wrong:/,/^\* Try:/p' build.log | head -20 || true
+          else
+            ERR=$(grep -nE "(^|[^A-Za-z])error:|error: |FAILURE:|Execution failed|Permission denied|ERROR:" build.log | head -20 || true)
+            if [ -n "$ERR" ]; then
+              echo "::error::build បរាជ័យ — មូលហេតុពី log:"
+              echo "$ERR"
+            fi
           fi
 
       - name: Collect artifacts

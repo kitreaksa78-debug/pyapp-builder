@@ -532,6 +532,19 @@ _noisy_log = "\n".join([
 ])
 eq(ide.parse_problems(_noisy_log), [],
    'grep «What went wrong» + header log មិនបង្កើត problem ក្លែងក្លាយ')
+eq(ide.parse_problems('error: ===== 33_Collect artifacts.txt ====='), [],
+   'បន្ទាត់ error ដែលមាន header log → មិនបង្កើត problem')
+eq(ide.visible_problems(
+    [{'file': '', 'line': 0, 'severity': 'error',
+      'message': '===== 33_Collect artifacts.txt ====='}], False), [],
+   'visible_problems ត្រង log dump ចេញជាន់ទី២')
+_dup_log = ('* What went wrong:\n> Could not find com.x:y:1.\n\n'
+            '* What went wrong:\n> Could not find com.x:y:1.\n'
+            '  Searched in: https://repo\n\n')
+_dup = ide.parse_problems(_dup_log)
+eq(len(_dup), 1, 'សារ Gradle ស្ទួន → បង្ហាញតែមួយ (%d)' % len(_dup))
+ok('Searched in' in _dup[0]['message'] if _dup else False,
+   'ទុកសារវែងជាង (មានទីតាំងស្វែងរក)')
 _ansi_log = (
     '\x1b[31m* What went wrong:\x1b[0m\n'
     '\x1b[31m> Configuration `:app:debugRuntimeClasspath` contains AndroidX '

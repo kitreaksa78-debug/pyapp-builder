@@ -926,7 +926,7 @@ def _gradle_config_problems(logs: str) -> list[dict]:
         # (ឧ. «Configuration cache state could not be cached…») ដែលបាំងមូលហេតុ។
         start = next((k for k, ln in enumerate(body) if ln.startswith(">")), 0)
         msg = " ".join(ln.lstrip("> ").strip() for ln in body[start:]).strip()
-        if msg:
+        if _plausible_message(msg):
             found.append({"file": "", "line": 0, "severity": "error",
                           "message": msg[:600]})
     m = re.search(r"(?:Settings|Build) file '([^']+)' line: (\d+)", text)
@@ -936,13 +936,32 @@ def _gradle_config_problems(logs: str) -> list[dict]:
     return found
 
 
+# សារដែលមានស្លាក log (header ឯកសារ, workflow command, ANSI, timestamp) មិនមែន
+# error របស់ project ទេ — មិនត្រូវបង្ហាញក្នុង Problems ឡើយ។
+_MESSAGE_NOISE = re.compile(
+    r"=====|##\[|\x1b\[|\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}")
+
+
+def _plausible_message(msg: str) -> bool:
+    """ត្រឹមត្រូវជាសារ error ពិត — មិនមែន log dump/header ដែលលេចចូលមក។"""
+    msg = (msg or "").strip()
+    if not msg or len(msg) > 600:
+        return False
+    return not _MESSAGE_NOISE.search(msg)
+
+
 def visible_problems(problems: list[dict], build_ok: bool) -> list[dict]:
     """Build ជោគជ័យ → error ក្នុង log មកពីការព្យាយាមមុន (wrapper ចាស់ → ទាញ Gradle ថ្មី រួច
     build ម្តងទៀត)។ បង្ហាញតែ warning ដើម្បីកុំឲ្យផ្ទាំង Build បង្ហាញ error ទាំង APK បានហើយ។
+
+    ត្រងសារដែលមិនមែន error ពិត (header log, ANSI, timestamp) ជាន់ទី២ ទោះ payload
+    មកពីកន្លែងណាក៏ដោយ — ផ្ទាំង Build មិនត្រូវបង្ហាញ log dump ជា error ឡើយ។
     """
+    clean = [p for p in (problems or [])
+             if isinstance(p, dict) and _plausible_message(p.get("message", ""))]
     if not build_ok:
-        return problems
-    return [p for p in problems if p.get("severity") == "warning"]
+        return clean
+    return [p for p in clean if p.get("severity") == "warning"]
 
 
 def parse_problems(logs: str) -> list[dict]:
@@ -967,7 +986,7 @@ def parse_problems(logs: str) -> list[dict]:
             msg = (gd.get("msg") or "").strip()
             # `… .java:9:8 error: cannot find symbol` → msg មិនត្រូវមាន «error:» ស្ទួន
             msg = re.sub(r"^(?:error|warning|note):\s*", "", msg)
-            if not msg or msg.startswith("BUILD "):
+            if not msg or msg.startswith("BUILD ") or not _plausible_message(msg):
                 continue
             severity = _SEVERITY.get((gd.get("sev") or "error").lower(), "error")
             file = _project_path(gd.get("file") or "")
@@ -995,6 +1014,12 @@ def parse_problems(logs: str) -> list[dict]:
     specific = [p for p in out if p["file"]]
     if specific:
         out = [p for p in out if p in specific]
+    # សារ Gradle ដូចគ្នាអាចមកពីជំហាន Build និងជំហានសង្ខេប — ទុកតែសារវែងជាង
+    # (សារខ្លីដែលជាផ្នែករបស់វា) ដើម្បីមិនបង្ហាញស្ទួនក្នុង Problems។
+    without_file = [p for p in out if not p["file"]]
+    out = [p for p in out if p["file"] or not any(
+        q is not p and p["message"] and p["message"] in q["message"]
+        for q in without_file)]
     return out[:MAX_PROBLEMS]
 
 
