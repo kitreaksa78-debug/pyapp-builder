@@ -138,7 +138,7 @@ jobs:
           exit 1
 
       # Flutter/RN មកជាមួយ wrapper របស់ខ្លួន — setup-gradle រកតែ build របស់ Android
-      - name: Set up Gradle 8.14.3
+      - name: Set up Gradle
         if: steps.kind.outputs.type == 'android'
         uses: gradle/actions/setup-gradle@v4
         with:
@@ -241,7 +241,39 @@ jobs:
           TASK=$(python3 -c 'import json;print(json.load(open(".pyapp-build.json")).get("gradle_task") or "assembleDebug")' 2>/dev/null || echo assembleDebug)
           ARTIFACT=$(python3 -c 'import json;print(json.load(open(".pyapp-build.json")).get("artifact") or "apk")' 2>/dev/null || echo apk)
           echo "gradle task: $TASK (artifact: $ARTIFACT)"
-          $GRADLE_CMD "$TASK" --no-daemon --stacktrace --console=plain 2>&1 | tee build.log
+          run_gradle() {
+            $GRADLE_CMD "$TASK" --no-daemon --stacktrace --console=plain 2>&1 | tee build.log
+          }
+          # AGP ថ្មី (ឧ. 9.x) ត្រូវការ Gradle ថ្មីជាងដែលដំឡើង → error «Minimum supported Gradle
+          # version is 9.3.1»។ អានតម្រូវការពី log ហើយទាញ Gradle នោះមកប្រើ រួច build ម្តងទៀត
+          # (មិនបង្ខំឲ្យអ្នកប្រើកែ project ឡើយ)។
+          STATUS=0
+          run_gradle || STATUS=$?
+          if [ "$STATUS" -ne 0 ]; then
+            NEED=$(grep -oE 'Minimum supported Gradle version is [0-9]+(\.[0-9]+)+' build.log \
+              | head -1 | grep -oE '[0-9]+(\.[0-9]+)+' || true)
+            [ -n "$NEED" ] || NEED=$(grep -oE 'Gradle [0-9]+(\.[0-9]+)+ or (higher|newer) is required' build.log \
+              | head -1 | grep -oE '[0-9]+(\.[0-9]+)+' || true)
+            [ -n "$NEED" ] || NEED=$(grep -oE 'requires Gradle [0-9]+(\.[0-9]+)+' build.log \
+              | head -1 | grep -oE '[0-9]+(\.[0-9]+)+' || true)
+            if [ -n "$NEED" ]; then
+              echo "AGP ត្រូវការ Gradle $NEED — ទាញយកមកប្រើជំនួស $GRADLE_CMD"
+              curl -fsSL "https://services.gradle.org/distributions/gradle-$NEED-bin.zip" -o /tmp/gradle-needed.zip
+              rm -rf /tmp/gradle-needed && mkdir -p /tmp/gradle-needed
+              unzip -q -o /tmp/gradle-needed.zip -d /tmp/gradle-needed
+              NEW_GRADLE=$(find /tmp/gradle-needed -maxdepth 4 -type f -name gradle | head -1)
+              if [ -n "$NEW_GRADLE" ]; then
+                chmod +x "$NEW_GRADLE"
+                GRADLE_CMD="$NEW_GRADLE"
+                echo "GRADLE_CMD=$GRADLE_CMD" >> "$GITHUB_ENV"
+                STATUS=0
+                run_gradle || STATUS=$?
+              fi
+            fi
+          fi
+          if [ "$STATUS" -ne 0 ]; then
+            exit "$STATUS"
+          fi
           # AAB ត្រូវបានចង់ តែ build.gradle គ្មាន release signing → bundleRelease អាចបរាជ័យ
           # ដូច្នេះវាមិនធ្វើឲ្យ build ទាំងមូលបរាជ័យទេ; APK នៅតែបាន
           if [ "$ARTIFACT" = "aab" ] || [ "$ARTIFACT" = "both" ]; then
