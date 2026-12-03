@@ -822,7 +822,7 @@ def webview_project_files(title: str, package: str, files: dict) -> dict:
 def _builder_tools() -> dict:
     """Helper របស់ builder ដែល CI ត្រូវការ (Flutter/Godot បង្កើត Android shell)។"""
     tools = {}
-    for name in ("androidproject.py", "androidutil.py"):
+    for name in ("androidproject.py", "androidutil.py", "agp_gradle.py"):
         try:
             tools[".pyapp-tools/" + name] = (ROOT / name).read_text(encoding="utf-8")
         except OSError:

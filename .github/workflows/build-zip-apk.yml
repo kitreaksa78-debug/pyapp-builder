@@ -298,7 +298,10 @@ jobs:
           # AGP តម្រូវ (ឧ. AGP 9.1 → Gradle 9.3.1) ហើយ build ឈប់ភ្លាមមុន compile ដោយ
           # «Minimum supported Gradle version is 9.3.1». រកតម្រូវការរបស់ AGP រួចប្តូរទៅ Gradle
           # ត្រូវនោះមុន build — error ដែលឃើញក្នុងផ្ទាំង Build ក្លាយជា error ពិតរបស់កូដ។
-          NEED=$(python3 .pyapp-tools/agp_gradle.py 2>/dev/null || true)
+          NEED=$(python3 .pyapp-tools/agp_gradle.py 2>/tmp/agp-detect.err || true)
+          if [ -s /tmp/agp-detect.err ]; then
+            echo "AGP detect: $(head -2 /tmp/agp-detect.err)"
+          fi
           if [ -z "$NEED" ]; then
             echo "រក version AGP មិនឃើញ → ប្រើ $GRADLE_CMD ដូចដើម"
             exit 0

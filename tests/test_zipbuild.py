@@ -584,7 +584,7 @@ def _agp_need(files):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(body, encoding='utf-8')
         done = subprocess.run(
-            [sys.executable, os.path.join(ROOT, '.pyapp-tools', 'agp_gradle.py')],
+            [sys.executable, os.path.join(ROOT, 'agp_gradle.py')],
             cwd=tmp, capture_output=True, text=True)
         return done.stdout.strip()
 
@@ -811,8 +811,12 @@ eq(ide.project_kind({'ProjectSettings/ProjectVersion.txt': '',
                      'Assets/Scenes/Main.unity': ''}), 'unity',
    'IDE: Unity → unity (មិន WebView)')
 ok(set(web._builder_tools()) == {'.pyapp-tools/androidproject.py',
-                                  '.pyapp-tools/androidutil.py'},
-   'CI tools (.pyapp-tools) រួមបញ្ចូល')
+                                  '.pyapp-tools/androidutil.py',
+                                  '.pyapp-tools/agp_gradle.py'},
+   'CI tools (.pyapp-tools) រួមបញ្ចូល (រួម agp_gradle.py)')
+ok(web._builder_tools()['.pyapp-tools/agp_gradle.py']
+   == pathlib.Path(ROOT, '.pyapp-tools', 'agp_gradle.py').read_text(encoding='utf-8'),
+   'agp_gradle.py នៅ root ↔ .pyapp-tools ដូចគ្នា')
 _rg = client.post('/api/zip/inspect',
                   data={'zip': (io.BytesIO(_gozip), 'godot-game.zip')},
                   content_type='multipart/form-data')
