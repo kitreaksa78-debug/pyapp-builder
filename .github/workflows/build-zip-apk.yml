@@ -232,6 +232,57 @@ jobs:
           else
             echo "signing/debug.p12 already present"
           fi
+          # project ខ្លះយោង keystore ផ្ទាល់ខ្លួន (signingConfigs { storeFile = rootProject.file("debug.keystore") })
+          # តែ ZIP មិនមានវា → «Keystore file … not found for signing config 'debugConfig'»
+          # (validateSigningDebug) ហើយ build ឈប់មុន compile។ បង្កើត debug keystore នៅ path
+          # ដែល Gradle យោង — ប្រើ storePassword/keyAlias ដែល project កំណត់ បើមាន។
+          python3 - <<'PY'
+          import pathlib, re, subprocess
+
+          root = pathlib.Path('.').resolve()
+          names = []
+          for pat in ('build.gradle', 'build.gradle.kts'):
+              found = subprocess.run(
+                  ['grep', '-rl', '--include=' + pat, '--exclude-dir=.git',
+                   '--exclude-dir=.gradle', '--exclude-dir=build', 'storeFile', '.'],
+                  capture_output=True, text=True).stdout
+              names += [n[2:] if n.startswith('./') else n for n in found.splitlines() if n]
+          store = re.compile(r'storeFile\s*=?\s*(rootProject|project)?\s*\.?\s*file\(\s*["\']([^"\']+)["\']')
+          strings = re.compile(r'(storePassword|keyAlias|keyPassword)\s*=?\s*["\']([^"\']*)["\']')
+          made, seen = [], set()
+          for name in names:
+              path = pathlib.Path(name)
+              try:
+                  text = path.read_text(encoding='utf-8', errors='replace')
+              except OSError:
+                  continue
+              values = dict(strings.findall(text))
+              for owner, ref in store.findall(text):
+                  target = pathlib.Path(ref) if owner else path.parent / ref
+                  try:
+                      target = target.resolve()
+                  except OSError:
+                      continue
+                  if target in seen or target.exists():
+                      continue
+                  if not str(target).startswith(str(root)):
+                      continue
+                  seen.add(target)
+                  target.parent.mkdir(parents=True, exist_ok=True)
+                  kind = 'PKCS12' if target.suffix.lower() == '.p12' else 'JKS'
+                  alias = values.get('keyAlias') or 'androiddebugkey'
+                  secret = values.get('storePassword') or 'android'
+                  subprocess.run(
+                      ['keytool', '-genkeypair', '-keystore', str(target),
+                       '-storetype', kind, '-alias', alias,
+                       '-storepass', secret,
+                       '-keypass', values.get('keyPassword') or secret,
+                       '-keyalg', 'RSA', '-keysize', '2048', '-validity', '10000',
+                       '-dname', 'CN=Android Debug,O=Android,C=US'],
+                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+                  made.append(str(target.relative_to(root)))
+          print('debug keystore:', ', '.join(made) if made else 'គ្មានអ្វីត្រូវបង្កើត')
+          PY
 
       - name: Build APK
         if: steps.kind.outputs.type == 'android'

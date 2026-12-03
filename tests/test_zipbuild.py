@@ -423,6 +423,8 @@ ok('out/app.apk' in wf, 'workflow ផ្សព្វផ្សាយ app.apk')
 ok('${{ inputs.tag }}' in wf, 'workflow ប្រើ tag ពី dispatch')
 ok("could not be found" in wf and '.env.example' in wf,
    'workflow បង្កើត dotfile ទទេ ពេល Gradle អាន file ដែល ZIP មិនមាន')
+ok('storeFile' in wf and 'keytool' in wf,
+   'workflow បង្កើត keystore តាម path ដែល signingConfig យោង')
 
 print('== project ដើមគ្រប់ mode (IDE) build បាន ==')
 import androidproject  # noqa: E402
