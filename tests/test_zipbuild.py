@@ -520,6 +520,18 @@ if _probs:
 ok(ide.parse_problems('no failure here') == [], 'log ធម្មតា → គ្មាន problem')
 ok(ide.parse_problems('') == [], 'log ទទេ → គ្មាន problem')
 
+print('== problems ពេល build ជោគជ័យ ==')
+_ok_probs = [
+    {'file': 'app/build.gradle.kts', 'line': 3, 'severity': 'error',
+     'message': 'Minimum supported Gradle version is 9.3.1'},
+    {'file': 'app/src/main/java/X.kt', 'line': 7, 'severity': 'warning',
+     'message': 'unused variable'},
+]
+eq([p['severity'] for p in ide.visible_problems(_ok_probs, True)], ['warning'],
+   'build ជោគជ័យ → បង្ហាញតែ warning (គ្មាន error ក្លែងក្លាយ)')
+eq(ide.visible_problems(_ok_probs, False), _ok_probs,
+   'build បរាជ័យ → បង្ហាញ error ទាំងអស់ដូចដើម')
+
 print('== គ្រប់ភាសា file → បង្កើត project បាន (គ្មាន error) ==')
 _matrix = {
     'MainActivity.kt': 'kotlin', 'Main.java': 'java', 'native-lib.cpp': 'ndk',

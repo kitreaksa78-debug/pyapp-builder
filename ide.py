@@ -888,6 +888,15 @@ def _gradle_config_problems(logs: str) -> list[dict]:
     return found
 
 
+def visible_problems(problems: list[dict], build_ok: bool) -> list[dict]:
+    """Build ជោគជ័យ → error ក្នុង log មកពីការព្យាយាមមុន (wrapper ចាស់ → ទាញ Gradle ថ្មី រួច
+    build ម្តងទៀត)។ បង្ហាញតែ warning ដើម្បីកុំឲ្យផ្ទាំង Build បង្ហាញ error ទាំង APK បានហើយ។
+    """
+    if not build_ok:
+        return problems
+    return [p for p in problems if p.get("severity") == "warning"]
+
+
 def parse_problems(logs: str) -> list[dict]:
     """បំលែង log របស់ Gradle/Kotlin/Java/CMake → Problems ដែលចុចទៅ file បាន។
 
@@ -1135,10 +1144,14 @@ def create_blueprint(create_job, validate_common, repo: str, token: str,
 
     @bp.get("/api/jobs/<job_id>/logs")
     def job_logs(job_id: str):
-        from app import load_job  # noqa: WPS433 — ចៀសវាង circular import ពេលចាប់ផ្តើម
-        meta = load_job(job_id)
+        from app import load_job, refresh_job  # noqa: WPS433 — ចៀសវាង circular import ពេលចាប់ផ្តើម
+        meta = refresh_job(load_job(job_id))
         result = _logs_for(meta.get("run_url", ""), repo, token)
-        result["problems"] = parse_problems(result.get("logs", ""))
+        build_ok = meta.get("status") == "done"
+        result["status"] = meta.get("status")
+        result["build_ok"] = build_ok
+        result["problems"] = visible_problems(
+            parse_problems(result.get("logs", "")), build_ok)
         return jsonify(result)
 
     return bp

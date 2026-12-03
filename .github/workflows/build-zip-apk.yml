@@ -202,19 +202,94 @@ jobs:
       - name: Pick gradle command
         if: steps.kind.outputs.type == 'android'
         run: |
-          # wrapper ត្រូវមាន Gradle ≥ 8.13 សម្រាប់ AGP 8.13; បើចាស់ជាងនេះប្រើ Gradle 8.14.3 ដែលដំឡើងរួច
-          # រក wrapper jar គ្រប់ module (ZIP ខ្លះដាក់ក្នុង app/); បាត់ jar → ប្រើ Gradle ដំឡើងរួច
+          # wrapper ត្រូវការ Gradle ≥ ដែល AGP តម្រូវ (ឧ. AGP 9.1 → Gradle 9.3.1)។ បើ wrapper ចាស់
+          # build បរាជ័យភ្លាម («Minimum supported Gradle version is 9.3.1») ទោះកូដល្អ។ កែ
+          # distributionUrl ឲ្យត្រូវ AGP តាំងពីដំបូង រួចប្រើ ./gradlew — build ជោគជ័យតែម្តង
+          # គ្មាន error ក្លែងក្លាយក្នុងផ្ទាំង Build។
+          CMD=""
           WRAPPER_JAR=$(find . -name gradle-wrapper.jar -not -path "*/build/*" -not -path "./.git/*" | head -1)
+          PROPS="gradle/wrapper/gradle-wrapper.properties"
+          [ -f "$PROPS" ] || PROPS=$(find . -name gradle-wrapper.properties -not -path "*/build/*" -not -path "./.git/*" | head -1)
           if [ -f gradlew ] && [ -n "$WRAPPER_JAR" ]; then
-            VER=$(grep -oE 'gradle-[0-9]+(\.[0-9]+)+-(bin|all)' gradle/wrapper/gradle-wrapper.properties 2>/dev/null | head -1 | sed -E 's/gradle-([0-9.]+)-(bin|all)/\1/')
-            if [ -n "$VER" ] && [ "$(printf '%s\n8.13\n' "$VER" | sort -V | head -1)" = "8.13" ]; then
-              chmod +x gradlew
-              echo "GRADLE_CMD=./gradlew" >> "$GITHUB_ENV"
-            else
-              echo "wrapper ចាស់ (${VER:-?}) → ប្រើ Gradle 8.14.3 ដែលដំឡើងរួច"
+            chmod +x gradlew
+            if [ -n "$PROPS" ]; then
+              python3 - "$PROPS" <<'PY'
+          import pathlib, re, sys
+          try:
+              import tomllib
+          except ImportError:  # Python < 3.11
+              tomllib = None
+
+          # Gradle អប្បបរមាដែល AGP តម្រូវ: (major, minor) → version
+          MIN = {
+              (8, 0): "8.0", (8, 1): "8.0", (8, 2): "8.2", (8, 3): "8.4", (8, 4): "8.6",
+              (8, 5): "8.7", (8, 6): "8.7", (8, 7): "8.9", (8, 8): "8.10.2",
+              (8, 9): "8.11.1", (8, 10): "8.11.1", (8, 11): "8.13", (8, 12): "8.13",
+              (8, 13): "8.13", (9, 0): "9.0", (9, 1): "9.3.1",
+          }
+
+          def ver(v):
+              return tuple(int(n) for n in re.findall(r"\d+", v)[:3])
+
+          def agp_version():
+              # 1) version catalog (gradle/libs.versions.toml): plugin com.android.application
+              for p in pathlib.Path(".").rglob("libs.versions.toml"):
+                  if ".gradle" in p.parts or "build" in p.parts or not tomllib:
+                      continue
+                  try:
+                      data = tomllib.loads(p.read_text(encoding="utf-8", errors="replace"))
+                  except Exception:
+                      continue
+                  versions = data.get("versions") or {}
+                  for entry in (data.get("plugins") or {}).values():
+                      if isinstance(entry, dict) and entry.get("id") == "com.android.application":
+                          ref = entry.get("version")
+                          ref = versions.get(ref, ref) if isinstance(ref, str) else ref
+                          if isinstance(ref, str) and re.fullmatch(r"\d+\.\d+(?:\.\d+)?", ref.strip()):
+                              return ref.strip()
+                  for name, value in versions.items():
+                      if isinstance(value, str) and ("agp" in name.lower() or "android" in name.lower()) \
+                              and re.fullmatch(r"\d+\.\d+(?:\.\d+)?", value.strip()):
+                          return value.strip()
+              # 2) build.gradle(.kts): id("com.android.application") version "9.1.1"
+              for pattern in ("build.gradle", "build.gradle.kts"):
+                  for p in pathlib.Path(".").rglob(pattern):
+                      try:
+                          text = p.read_text(encoding="utf-8", errors="replace")
+                      except OSError:
+                          continue
+                      m = re.search(
+                          r"com\.android\.(?:application|library)[\s\S]{0,80}?version\s*[\"']([0-9][0-9.]*)[\"']",
+                          text)
+                      if m:
+                          return m.group(1)
+              return ""
+
+          props = pathlib.Path(sys.argv[1])
+          text = props.read_text(encoding="utf-8", errors="replace")
+          current = re.search(r"gradle-([0-9]+(?:\.[0-9]+)+)-(?:bin|all)\.zip", text)
+          if not current:
+              sys.exit(0)
+          agp = agp_version()
+          need = MIN.get(ver(agp)[:2]) if agp else None
+          if not need:
+              print("wrapper %s · AGP %s" % (current.group(1), agp or "?"), file=sys.stderr)
+              sys.exit(0)
+          if ver(current.group(1)) >= ver(need):
+              print("wrapper %s គ្រប់សម្រាប់ AGP %s" % (current.group(1), agp), file=sys.stderr)
+              sys.exit(0)
+          props.write_text(re.sub(r"gradle-[0-9]+(?:\.[0-9]+)+-(?:bin|all)\.zip",
+                                  "gradle-%s-bin.zip" % need, text))
+          print("AGP %s ត្រូវការ Gradle %s — wrapper %s → %s"
+                % (agp, need, current.group(1), need), file=sys.stderr)
+          PY
             fi
+            CMD="./gradlew"
+          else
+            echo "គ្មាន gradlew/gradle-wrapper.jar → ប្រើ Gradle ដំឡើងរួច"
           fi
-          [ -n "${GRADLE_CMD:-}" ] || echo "GRADLE_CMD=gradle" >> "$GITHUB_ENV"
+          [ -n "$CMD" ] || CMD="gradle"
+          echo "GRADLE_CMD=$CMD" >> "$GITHUB_ENV"
 
       - name: Prepare debug keystore
         if: steps.kind.outputs.type == 'android'

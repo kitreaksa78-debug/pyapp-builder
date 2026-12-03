@@ -264,6 +264,14 @@ window.IDE_CONFIG = {
   }
 
   function enrich(j) {
+    // Build ជោគជ័យ (APK បានហើយ) → error ក្នុង log គឺពីការព្យាយាមមុន (wrapper ចាស់ → ទាញ Gradle ថ្មី)
+    // មិនមែនបញ្ហារបស់អ្នកប្រើទេ — បង្ហាញតែ warning។
+    if (j && j.build_ok) {
+      j.problems = (Array.isArray(j.problems) ? j.problems : []).filter(function (p) {
+        return p && p.severity === 'warning';
+      });
+      return j;
+    }
     var problems = Array.isArray(j.problems) ? j.problems : [];
     var parsed = fromLogs(j.logs);
     var byLine = {};
