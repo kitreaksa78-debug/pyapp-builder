@@ -112,9 +112,38 @@ STEP_SECONDS = {
     "Checkout": 6,
     "Set up JDK 17": 14,
     "Android SDK": 30,
+    "Fix permissions from ZIP": 3,
+    "Hoist nested project root": 3,
+    "Detect project type": 3,
+    "Web/HTML5 needs WebView wrapper": 2,
+    "Unreal Engine is not buildable here": 2,
     "Set up Gradle": 20,
+    "Set up Gradle 8.14.3": 20,
+    "Read app metadata": 3,
+    "Validate project files": 3,
+    "Align Kotlin JVM target": 4,
+    "Pick gradle command": 3,
+    "Prepare debug keystore": 3,
+    "Build APK": 120,
+    "Align and sign APK": 12,
     "Signature key": 4,
     "Build APK (Kotlin)": 130,
+    "Set up Flutter": 40,
+    "Generate Flutter android shell": 30,
+    "Build Flutter artifacts": 180,
+    "Set up Node 20": 10,
+    "Build React Native artifacts": 300,
+    "Godot — install engine + export templates": 60,
+    "Godot — configure Android export": 15,
+    "Godot — export APK": 120,
+    "Unity — check license": 20,
+    "Unity — build APK": 600,
+    "Unity — collect APK": 5,
+    "Set up Python buildozer": 180,
+    "Build Python artifacts (buildozer)": 900,
+    "Run custom build command": 300,
+    "Summarize build errors": 3,
+    "Collect artifacts": 4,
     "Collect APK": 4,
     "Upload artifact": 8,
     "Publish release": 9,
@@ -124,13 +153,97 @@ STEP_KH = {
     "Checkout": "ទាញកូដ",
     "Set up JDK 17": "ដំឡើង JDK 17",
     "Android SDK": "ដំឡើង Android SDK",
+    "Fix permissions from ZIP": "កែសិទ្ធិ file ពី ZIP",
+    "Hoist nested project root": "លើក project root ពី folder ខាងក្នុង",
+    "Detect project type": "រកប្រភេទ project",
+    "Web/HTML5 needs WebView wrapper": "Web/HTML5 — ខ្ចប់ជា WebView",
+    "Unreal Engine is not buildable here": "Unreal Engine — build ក្នុង cloud នេះមិនបាន",
     "Set up Gradle": "ដំឡើង Gradle",
+    "Set up Gradle 8.14.3": "ដំឡើង Gradle 8.14.3",
+    "Read app metadata": "អាន metadata របស់ app",
+    "Validate project files": "ពិនិត្យ file project",
+    "Align Kotlin JVM target": "តម្រូវ JVM target (Kotlin ↔ Java)",
+    "Pick gradle command": "ជ្រើស gradle command",
+    "Prepare debug keystore": "រៀបចំ keystore សម្រាប់ sign",
+    "Build APK": "Build APK (compile)",
+    "Align and sign APK": "Align + sign APK",
     "Signature key": "ពិនិត្យ key សម្រាប់ sign",
     "Build APK (Kotlin)": "Build APK (compile Kotlin → Android)",
+    "Set up Flutter": "ដំឡើង Flutter SDK",
+    "Generate Flutter android shell": "បង្កើត Android shell សម្រាប់ Flutter",
+    "Build Flutter artifacts": "Build APK (Flutter)",
+    "Set up Node 20": "ដំឡើង Node 20",
+    "Build React Native artifacts": "Build APK (React Native)",
+    "Godot — install engine + export templates": "Godot — ដំឡើង engine + export templates",
+    "Godot — configure Android export": "Godot — រៀបចំ Android export",
+    "Godot — export APK": "Godot — export APK",
+    "Unity — check license": "Unity — ពិនិត្យ license",
+    "Unity — build APK": "Unity — build APK",
+    "Unity — collect APK": "Unity — ប្រមូល APK",
+    "Set up Python buildozer": "ដំឡើង Python + buildozer",
+    "Build Python artifacts (buildozer)": "Build APK (buildozer)",
+    "Run custom build command": "រត់ build command ផ្ទាល់ខ្លួន",
+    "Summarize build errors": "សរុប error ពី build",
+    "Collect artifacts": "ប្រមូល APK/AAB",
     "Collect APK": "ប្រមូល APK",
     "Upload artifact": "ផ្ទុកឡើង artifact",
     "Publish release": "បង្កើត release",
+    "Complete job": "បញ្ចប់ job",
 }
+# ជំហានពិសេសរបស់ project ប្រភេទមួយ — បង្ហាញតែប្រភេទនោះ
+# (ជំហានដែលមិនមានក្នុងនេះ = រត់គ្រប់ project → បង្ហាញជានិច្ច)
+_ANDROID_ONLY = ("android",)
+_NON_ANDROID = ("flutter", "reactnative", "python", "godot", "unity", "custom")
+STEP_TYPES = {
+    "Set up Gradle": _ANDROID_ONLY,
+    "Set up Gradle 8.14.3": _ANDROID_ONLY,
+    "Validate project files": _ANDROID_ONLY,
+    "Align Kotlin JVM target": _ANDROID_ONLY,
+    "Pick gradle command": _ANDROID_ONLY,
+    "Prepare debug keystore": _ANDROID_ONLY,
+    "Build APK": _ANDROID_ONLY,
+    "Align and sign APK": _ANDROID_ONLY,
+    "Signature key": _ANDROID_ONLY,
+    "Build APK (Kotlin)": _ANDROID_ONLY,
+    "Read app metadata": _NON_ANDROID,
+    "Web/HTML5 needs WebView wrapper": ("web",),
+    "Unreal Engine is not buildable here": ("unreal",),
+    "Set up Flutter": ("flutter",),
+    "Generate Flutter android shell": ("flutter",),
+    "Build Flutter artifacts": ("flutter",),
+    "Set up Node 20": ("reactnative",),
+    "Build React Native artifacts": ("reactnative",),
+    "Godot — install engine + export templates": ("godot",),
+    "Godot — configure Android export": ("godot",),
+    "Godot — export APK": ("godot",),
+    "Unity — check license": ("unity",),
+    "Unity — build APK": ("unity",),
+    "Unity — collect APK": ("unity",),
+    "Set up Python buildozer": ("python",),
+    "Build Python artifacts (buildozer)": ("python",),
+    "Run custom build command": ("custom",),
+}
+
+
+def _step_applies(name: str, project_type: str) -> bool:
+    """ជំហាននេះពាក់ព័ន្ធនឹង project ប្រភេទនេះទេ? (មិនដឹងប្រភេទ → បង្ហាញទាំងអស់)។"""
+    allowed = STEP_TYPES.get(name)
+    if not allowed or not project_type:
+        return True
+    return project_type in allowed
+
+
+def _job_project_type(meta: dict) -> str:
+    """ប្រភេទ project របស់ job — ពី meta ឬពី `.pyapp-build.json` ដែលរក្សាទុក។"""
+    kind = str(meta.get("project_type") or "").strip().lower()
+    if kind:
+        return kind
+    try:
+        marker = json.loads((JOBS / meta["id"] / ".pyapp-build.json")
+                            .read_text(encoding="utf-8"))
+    except (OSError, ValueError, KeyError):
+        return ""
+    return str(marker.get("type") or "").strip().lower()
 
 
 def _parse_ts(value: str | None) -> float:
@@ -228,8 +341,12 @@ class GitHub:
                 return run
         return None
 
-    def run_progress(self, run: dict) -> dict:
-        """% ពិតប្រាកដពីជំហានរបស់ workflow (conclusion + started_at របស់ GitHub)។"""
+    def run_progress(self, run: dict, project_type: str = "") -> dict:
+        """% ពិតប្រាកដពីជំហានរបស់ workflow (conclusion + started_at របស់ GitHub)។
+
+        បង្ហាញតែជំហានដែលពាក់ព័ន្ធនឹង project ប្រភេទនេះ — ជំហាន Flutter/React
+        Native/Godot/Unity មិនបង្ហាញក្នុង Android project (ហើយមិនរាប់ក្នុង % ទេ)។
+        """
         steps: list[dict] = []
         if run.get("id"):
             try:
@@ -247,13 +364,15 @@ class GitHub:
             name = step.get("name") or ""
             if name.startswith("Post ") or name == "Complete job":
                 continue
-            expected = STEP_SECONDS.get(name, 20)
-            total += expected
+            if not _step_applies(name, project_type):
+                continue
             conclusion = (step.get("conclusion") or "").lower()
             if conclusion == "skipped":
-                remaining += expected
-                shown.append({"name": STEP_KH.get(name, name), "state": "skipped"})
-            elif conclusion in ("failure", "cancelled", "timed_out", "action_required"):
+                # ជំហានមិនពាក់ព័ន្ធ (project ប្រភេទផ្សេង) — មិនបង្ហាញ មិនរាប់ក្នុង %
+                continue
+            expected = STEP_SECONDS.get(name, 20)
+            total += expected
+            if conclusion in ("failure", "cancelled", "timed_out", "action_required"):
                 done += expected
                 current = failed = name
                 shown.append({"name": STEP_KH.get(name, name), "state": "failed"})
@@ -302,7 +421,8 @@ def files_from_form(form, uploads=None) -> tuple:
 
 def create_job(title: str, package: str, files: dict,
                artifact: str = "apk", *, kind: str = "app",
-               workflow: str = "", clean: bool = False) -> dict:
+               workflow: str = "", clean: bool = False,
+               project_type: str = "") -> dict:
     job_id = secrets.token_hex(6)
     tag = "apk-" + job_id
     artifact = (artifact or "apk").strip().lower()
@@ -318,6 +438,7 @@ def create_job(title: str, package: str, files: dict,
         "error": "",
         "artifact": artifact,
         "kind": kind,
+        "project_type": (project_type or "").strip().lower(),
         "workflow": (workflow or GH_WORKFLOW).strip(),
         "apk_url": "",
         "aab_url": "",
@@ -376,6 +497,7 @@ def refresh_job(meta: dict) -> dict:
     if time.time() - meta.get("checked", 0) < 5:
         return meta
     meta["checked"] = time.time()
+    project_type = _job_project_type(meta)
     try:
         run = gh().find_run(meta["branch"], meta["created"])
     except Exception as exc:  # noqa: BLE001
@@ -407,7 +529,7 @@ def refresh_job(meta: dict) -> dict:
             meta["status"] = "error"
             meta["error"] = f"Build បរាជ័យ ({run.get('conclusion')}) — មើល log ក្នុង GitHub"
             try:
-                meta["progress"] = gh().run_progress(run)
+                meta["progress"] = gh().run_progress(run, project_type)
                 failed = next((s["name"] for s in meta["progress"].get("steps", [])
                                if s.get("state") == "failed"), "")
                 if failed:
@@ -417,7 +539,7 @@ def refresh_job(meta: dict) -> dict:
                 pass
     else:
         try:
-            meta["progress"] = gh().run_progress(run)
+            meta["progress"] = gh().run_progress(run, project_type)
         except Exception:  # noqa: BLE001
             pass
     save_job(meta)
@@ -493,7 +615,7 @@ def api_preview():
 @app.post("/build")
 def build():
     title, package, files = files_from_form(request.form, request.files)
-    meta = create_job(title, package, files)
+    meta = create_job(title, package, files, project_type="android")
     return redirect(url_for("job_page", job_id=meta["id"]))
 
 
@@ -519,7 +641,7 @@ def api_build():
                                   validate_css(data.get("app_css") or ""),
                                   version=version, build=build_no,
                                   permissions=perms)
-        meta = create_job(title, package, files)
+        meta = create_job(title, package, files, project_type="android")
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
     return jsonify({
@@ -749,8 +871,13 @@ def zip_build():
             return jsonify({"ok": False, "step": "build", "info": info["summary"],
                             "error": "មិនអាចបង្កើត WebView APK: %s" % exc}), 400
         info["summary"]["build"] = "Android WebView (assets/www)"
+    project_type = info.get("kind") or ""
+    if project_type == zipbuild.KIND_WEB:
+        # Web/HTML5 → server បង្កើត Android WebView project ស្រាប់ → CI រត់ជា Android
+        project_type = "android"
     meta = create_job(title[:48], info["package"], files, artifact="apk",
-                      kind="zip", workflow=GH_WORKFLOW_ZIP, clean=True)
+                      kind="zip", workflow=GH_WORKFLOW_ZIP, clean=True,
+                      project_type=project_type)
     ok = meta["status"] != "error"
     return jsonify({"ok": ok, "step": "build", "id": meta["id"],
                     "status": meta["status"], "error": meta["error"],

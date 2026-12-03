@@ -974,7 +974,8 @@ def create_blueprint(create_job, validate_common, repo: str, token: str,
                 mode = native_kind
                 # workflow តែមួយសម្រាប់គ្រប់ project (Android/Flutter/React Native) — វារកប្រភេទដោយខ្លួនឯង
                 meta = create_job(title, package, project, artifact=artifact,
-                                  kind=native_kind, workflow=zip_workflow, clean=True)
+                                  kind=native_kind, workflow=zip_workflow, clean=True,
+                                  project_type=native_kind)
             elif kind in (GODOT_MODE, UNITY_MODE):
                 # Game engine (Godot/Unity) → CI export/build ដោយ engine ពិត
                 title = android_title(data.get("title"), files)
@@ -996,7 +997,8 @@ def create_blueprint(create_job, validate_common, repo: str, token: str,
                 mode = kind
                 artifact = "apk"
                 meta = create_job(title, package, project, artifact=artifact,
-                                  kind=kind, workflow=zip_workflow, clean=True)
+                                  kind=kind, workflow=zip_workflow, clean=True,
+                                  project_type=kind)
             elif kind in ("gradle", "android"):
                 # Android project ដែល import ចូល → compile ដូចដើម (Gradle + Manifest)
                 title = android_title(data.get("title"), files)
@@ -1027,7 +1029,8 @@ def create_blueprint(create_job, validate_common, repo: str, token: str,
                         marker = {**old, **marker}
                 project[".pyapp-build.json"] = json.dumps(marker, ensure_ascii=False)
                 meta = create_job(title, package, project, artifact=artifact,
-                                  kind="zip", workflow=zip_workflow, clean=True)
+                                  kind="zip", workflow=zip_workflow, clean=True,
+                                  project_type="android")
             else:
                 title, package = validate_common(data.get("title", ""),
                                                  data.get("package", ""))
@@ -1058,7 +1061,9 @@ def create_blueprint(create_job, validate_common, repo: str, token: str,
                     online=bool(data.get("online", True)))
                 # clean=True → branch ចាប់ផ្តើមពី tree ស្អាត (តែ .github/ + signing/)
                 # ដើម្បីកុំឲ្យ source ចាស់ពី repo លាយចូល project ថ្មី (compile បរាជ័យ)
-                meta = create_job(title, package, project, artifact=artifact, clean=True)
+                # webview/python ជាដើម → server generate Android project ពិត → CI រត់ជា Android
+                meta = create_job(title, package, project, artifact=artifact, clean=True,
+                                  project_type="android")
         except (FileError, ValueError) as exc:
             return jsonify({"error": str(exc)}), 400
         return jsonify({
