@@ -633,6 +633,12 @@ def validate_path(path: str) -> str:
         raise FileError("path មាន '..' ឬ '/' ខុស — មិនអនុញ្ញាត")
     if "\x00" in path:
         raise FileError("path មានតួអក្សរខុស")
+    # dotfile config (.env.example, .env.local, .editorconfig, .nvmrc …) — Gradle
+    # និង plugin អានវាពេល build។ extension ធម្មតាមិនគ្របដណ្តប់ឈ្មោះបែបនេះទេ ដូច្នេះ
+    # បើមិនអនុញ្ញាត វានឹងត្រូវលុបបាត់ពេល import ZIP → build បរាជ័យថា «file not found»។
+    base = path.rsplit("/", 1)[-1]
+    if base.startswith("."):
+        return path
     allowed = ALLOWED_EXT | {""}
     if _ext(path) not in allowed:
         raise FileError(f"ប្រភេទ file .{_ext(path)} មិនគាំទ្រ")

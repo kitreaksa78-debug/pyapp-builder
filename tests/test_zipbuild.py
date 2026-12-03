@@ -362,6 +362,14 @@ ok('src/main/AndroidManifest.xml' in ide.prepare_android_project(src_only, 'A'),
 wrapped_zip = ide.import_zip(_zip({'MyApp/index.html': '<h1>x</h1>', 'MyApp/app.js': ''}))
 ok(sorted(wrapped_zip) == ['app.js', 'index.html'], 'top folder ជា wrapper → ដកចេញ')
 
+print('== dotfile config មិនត្រូវបាត់ពេល import ==')
+_dot = ide.import_zip(_zip({'index.html': '<h1>x</h1>', '.env.example': 'API_KEY=\n',
+                            '.editorconfig': 'root = true\n'}))
+ok('.env.example' in _dot, 'import ZIP រក្សា .env.example (Gradle អានវា)')
+ok('.editorconfig' in _dot, 'import ZIP រក្សា .editorconfig')
+eq(ide.decode_files({'.env.example': 'A=1\n'}), {'.env.example': 'A=1\n'},
+   'decode_files យល់ព្រម .env.example')
+
 print('== resource ដែល Manifest យោង តែគ្មាន ==')
 _nores = {
     'settings.gradle.kts': SETTINGS,
