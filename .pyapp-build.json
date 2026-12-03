@@ -1,1 +1,1 @@
-{"type": "android", "artifact": "apk"}
+{"type": "flutter", "package": "com.example.fsample", "name": "fsample", "org": "com.example", "title": "Flutter Sample"}
