@@ -18,14 +18,15 @@ from flask import Blueprint, jsonify, request, send_file, url_for
 from androidproject import (MODES, ORIENTATIONS, PERMISSIONS,
                             _PERMS_MAP, android_project_files,
                             inject_all_permissions)
-from androidutil import xml_escape
+from androidutil import MAX_ICON_BYTES, xml_escape
 from languages import (all_extensions, binary_extensions, language_list,
                        monaco_map, text_extensions)
 from mobileproject import (flutter_project_files, reactnative_project_files)
 
-MAX_FILES = 300
-MAX_FILE_BYTES = 5 * 1024 * 1024          # 5 MB / file
-MAX_TOTAL_BYTES = 30 * 1024 * 1024        # 30 MB / project
+MAX_FILES = 1000
+MAX_FILE_BYTES = 25 * 1024 * 1024        # 25 MB / file
+MAX_TOTAL_BYTES = 200 * 1024 * 1024      # 200 MB / project
+MAX_ZIP_BYTES = 200 * 1024 * 1024        # ZIP ដែល import (ត្រូវនឹង zipbuild)
 MAX_PATH_LEN = 180
 
 # បញ្ជី extension មកពី languages.py — ប្រភពតែមួយសម្រាប់ backend + editor។
@@ -742,13 +743,17 @@ def _safe_member(name: str) -> str | None:
     return validate_path(path)
 
 
-def import_zip(data: bytes) -> dict:
-    if not data:
-        raise FileError("ZIP ទទេ")
-    if len(data) > 40 * 1024 * 1024:
-        raise FileError("ZIP ធំពេក (អតិបរមា 40 MB)")
+def import_zip(source) -> dict:
+    """ZIP → files។ `source` ជា bytes ឬ file object នៃ ZIP (សម្រាប់ ZIP ធំ)។"""
+    if isinstance(source, (bytes, bytearray)):
+        if not source:
+            raise FileError("ZIP ទទេ")
+        if len(source) > MAX_ZIP_BYTES:
+            raise FileError("ZIP ធំពេក (អតិបរមា %d MB)"
+                            % (MAX_ZIP_BYTES // (1024 * 1024)))
     try:
-        zf = zipfile.ZipFile(io.BytesIO(data))
+        zf = zipfile.ZipFile(io.BytesIO(source)
+                             if isinstance(source, (bytes, bytearray)) else source)
     except zipfile.BadZipFile as exc:
         raise FileError("file មិនមែន ZIP ត្រឹមត្រូវ") from exc
     out: dict = {}
@@ -782,7 +787,8 @@ def import_zip(data: bytes) -> dict:
         blob = zf.read(info)
         total += len(blob)
         if total > MAX_TOTAL_BYTES:
-            raise FileError("ZIP ធំពេក (អតិបរមា 30 MB ពេលបើក)")
+            raise FileError("ZIP ធំពេក (អតិបរមា %d MB ពេលបើក)"
+                            % (MAX_TOTAL_BYTES // (1024 * 1024)))
         if _ext(path) in BINARY_EXT:
             out[path] = blob
         else:
@@ -1191,7 +1197,7 @@ def create_blueprint(create_job, validate_common, repo: str, token: str,
                 perms = data.get("permissions") or []
                 if not isinstance(perms, list):
                     perms = []
-                icon = _decode_icon(str(data.get("icon") or ""), MAX_FILE_BYTES)
+                icon = _decode_icon(str(data.get("icon") or ""), MAX_ICON_BYTES)
                 if mode == "webview":
                     # គ្រប់ web project (ឈ្មោះ index ផ្សេង ឬគ្មាន HTML) → build បានជានិច្ច
                     files = ensure_index_html(files, title)
@@ -1233,8 +1239,12 @@ def create_blueprint(create_job, validate_common, repo: str, token: str,
         upload = request.files.get("file")
         if upload is None:
             return jsonify({"error": "គ្មាន file ZIP"}), 400
+        size = upload.content_length or request.content_length or 0
+        if size > MAX_ZIP_BYTES + 1024 * 1024:
+            return jsonify({"error": "ZIP ធំពេក (អតិបរមា %d MB)"
+                                      % (MAX_ZIP_BYTES // (1024 * 1024))}), 413
         try:
-            files = import_zip(upload.read(40 * 1024 * 1024 + 1))
+            files = import_zip(upload.stream)
         except FileError as exc:
             return jsonify({"error": str(exc)}), 400
         return jsonify({"files": encode_files(files), "count": len(files)})

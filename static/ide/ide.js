@@ -1236,7 +1236,7 @@
     var file = this.files && this.files[0];
     this.value = '';
     if (!file) return;
-    if (file.size > 40 * 1024 * 1024) return toast('ZIP ធំពេក (40MB)', true);
+    if (file.size > 200 * 1024 * 1024) return toast('ZIP ធំពេក (200MB)', true);
     var fd = new FormData();
     fd.append('file', file);
     status('importing…');

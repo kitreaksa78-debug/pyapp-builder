@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import re
+import shutil
 import tempfile
 import time
 import uuid
@@ -19,8 +21,8 @@ from pathlib import Path
 
 from androidutil import fix_java_files
 
-MAX_ZIP_BYTES = 40 * 1024 * 1024          # file .zip ដែល upload
-MAX_UNZIPPED_BYTES = 150 * 1024 * 1024    # ទំហំសរុបពេលពន្លា
+MAX_ZIP_BYTES = 200 * 1024 * 1024         # file .zip ដែល upload
+MAX_UNZIPPED_BYTES = 250 * 1024 * 1024    # ទំហំសរុបពេលពន្លា
 MAX_FILES = 4000
 LIST_LIMIT = 2000                          # file ដែលបង្ហាញក្នុងផ្ទាំង (អ្នកប្រើពិនិត្យមុន build)
 
@@ -87,12 +89,28 @@ def _parts(name: str) -> list[str]:
     return parts
 
 
-def extract(data: bytes) -> dict[str, bytes]:
-    """ពន្លា ZIP ជា {path: bytes} ដោយការពារ zip-slip, zip-bomb និង file ច្រើនពេក។"""
-    if not data:
+def _zip_source(source):
+    """bytes → BytesIO; path ឬ file object → ប្រើដូចដើម (មិន copy 200MB ចូល RAM)។"""
+    if isinstance(source, (bytes, bytearray, memoryview)):
+        return io.BytesIO(source)
+    return source
+
+
+def extract(source) -> dict[str, bytes]:
+    """ពន្លា ZIP ជា {path: bytes} ដោយការពារ zip-slip, zip-bomb និង file ច្រើនពេក។
+
+    `source` អាចជា bytes ឬ path/file object នៃ ZIP លើ disk (សម្រាប់ ZIP ធំ)។
+    """
+    if isinstance(source, (bytes, bytearray, memoryview)):
+        if not source:
+            raise ZipError("File ZIP ទទេ")
+    elif isinstance(source, (str, os.PathLike)):
+        if not os.path.isfile(source):
+            raise ZipError("File ZIP ទទេ")
+    elif source is None:
         raise ZipError("File ZIP ទទេ")
     try:
-        zf = zipfile.ZipFile(io.BytesIO(data))
+        zf = zipfile.ZipFile(_zip_source(source))
     except zipfile.BadZipFile:
         raise ZipError("File នេះមិនមែន ZIP ត្រឹមត្រូវទេ")
     files: dict[str, bytes] = {}
@@ -289,9 +307,9 @@ def _engine(kind: str, files: dict) -> str:
     return ""
 
 
-def inspect_zip(data: bytes) -> dict:
+def inspect_zip(source) -> dict:
     """ពន្លា + ពិនិត្យ: ត្រឡប់ {files, package, summary, problems, root}។"""
-    all_files = extract(data)
+    all_files = extract(source)
     # root តាមប្រភេទ project (Godot project មាន android/ ជាមួយ settings.gradle ដែរ)
     root = find_root(all_files, detect_kind(all_files))
     files = {p[len(root) + 1:]: c for p, c in all_files.items()
@@ -419,8 +437,59 @@ def _cleanup() -> None:
         pass
 
 
+def stage_upload(stream) -> Path:
+    """សរសេរ ZIP ពី request ចូល disk បន្តិចម្តងៗ — 200MB មិនកាន់ក្នុង RAM។
+
+    ZipError បើធំជាង MAX_ZIP_BYTES ឬទទេ។
+    """
+    _cleanup()
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    dst = UPLOAD_DIR / (uuid.uuid4().hex[:16] + ".part")
+    total = 0
+    try:
+        with open(dst, "wb") as fh:
+            while True:
+                chunk = stream.read(1024 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MAX_ZIP_BYTES:
+                    raise ZipError("ZIP ធំពេក (អតិបរមា %d MB)"
+                                   % (MAX_ZIP_BYTES // (1024 * 1024)))
+                fh.write(chunk)
+    except BaseException:
+        dst.unlink(missing_ok=True)
+        raise
+    if not total:
+        dst.unlink(missing_ok=True)
+        raise ZipError("File ZIP ទទេ")
+    return dst
+
+
+def save_upload_path(src, name: str = "") -> str:
+    """ZIP ដែលនៅលើ disk រួច → token សម្រាប់ build ក្រោយ (គ្មាន upload ទីពីរ)។"""
+    _cleanup()
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    token = uuid.uuid4().hex[:16]
+    src = Path(src)
+    dst = UPLOAD_DIR / (token + ".zip")
+    try:
+        os.replace(src, dst)          # disk តែមួយ → គ្មាន copy 200MB
+    except OSError:
+        shutil.copyfile(src, dst)
+        src.unlink(missing_ok=True)
+    (UPLOAD_DIR / (token + ".json")).write_text(
+        json.dumps({"name": name or "app.zip", "size": dst.stat().st_size,
+                    "time": time.time()}), encoding="utf-8")
+    return token
+
+
 def save_upload(data: bytes, name: str = "") -> str:
-    """រក្សា ZIP ពេលពិនិត្យរួច → token សម្រាប់ build ក្រោយ (គ្មាន upload ទីពីរ)។"""
+    """រក្សា ZIP (bytes) ពេលពិនិត្យរួច → token សម្រាប់ build ក្រោយ។"""
+    return _save_bytes(data, name)
+
+
+def _save_bytes(data: bytes, name: str = "") -> str:
     _cleanup()
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     token = uuid.uuid4().hex[:16]
@@ -431,8 +500,8 @@ def save_upload(data: bytes, name: str = "") -> str:
     return token
 
 
-def load_upload(token: str) -> tuple[bytes, str]:
-    """(data, filename) ពី token — ZipError បើផុតកំណត់ ឬបាត់។"""
+def upload_file(token: str) -> tuple[Path, str]:
+    """(path, filename) ពី token — ZipError បើផុតកំណត់ ឬបាត់។"""
     token = (token or "").strip()
     if not _TOKEN_RE.match(token):
         raise ZipError("upload មិនត្រឹមត្រូវ — សូម upload ZIP ម្តងទៀត")
@@ -452,4 +521,10 @@ def load_upload(token: str) -> tuple[bytes, str]:
         name = json.loads(jpath.read_text(encoding="utf-8")).get("name") or name
     except (OSError, ValueError):
         pass
+    return zpath, name
+
+
+def load_upload(token: str) -> tuple[bytes, str]:
+    """(data, filename) ពី token — ZipError បើផុតកំណត់ ឬបាត់។"""
+    zpath, name = upload_file(token)
     return zpath.read_bytes(), name

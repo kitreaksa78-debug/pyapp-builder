@@ -759,25 +759,28 @@ def job_status(job_id: str):
 # ---------------------------------------------------------------- ZIP → APK
 def _zip_upload():
     """យក ZIP ពី multipart ឬពី upload_id ដែលពិនិត្យរួច (គ្មាន upload ទីពីរ)។
-    ត្រឡប់ (data, filename, error_response)។"""
+
+    ត្រឡប់ (source, filename, error_response) — source ជា Path លើ disk
+    (ZIP 200MB មិនកាន់ក្នុង RAM ពេលទទួល) ឬ bytes។
+    """
     upload = request.files.get("zip")
     token = (request.form.get("upload_id") or "").strip()
     if token and upload is None:
         try:
-            data, name = zipbuild.load_upload(token)
+            src, name = zipbuild.upload_file(token)
         except zipbuild.ZipError as exc:
             return None, "", (jsonify({"ok": False, "step": "upload", "expired": True,
                                        "error": str(exc)}), 410)
-        return data, name, None
+        return src, name, None
     if upload is None or not (upload.filename or "").strip():
         return None, "", (jsonify({"ok": False, "step": "upload",
                                    "error": "សូមជ្រើសរើស file .zip របស់ Android project"}), 400)
-    data = upload.read(zipbuild.MAX_ZIP_BYTES + 1)
-    if len(data) > zipbuild.MAX_ZIP_BYTES:
+    try:
+        src = zipbuild.stage_upload(upload.stream)
+    except zipbuild.ZipError as exc:
         return None, "", (jsonify({"ok": False, "step": "upload",
-                                   "error": "ZIP ធំពេក (អតិបរមា %d MB)"
-                                            % (zipbuild.MAX_ZIP_BYTES // (1024 * 1024))}), 400)
-    return data, (upload.filename or "app.zip").rsplit("/", 1)[-1], None
+                                   "error": str(exc)}), 400)
+    return src, (upload.filename or "app.zip").rsplit("/", 1)[-1], None
 
 
 # ---------------------------------------------------------------- Web/HTML5 → APK
@@ -848,7 +851,7 @@ def zip_inspect():
         body["error"] = info["problems"][0]
         return jsonify(body), 400
     # ពិនិត្យរួច → រក្សា ZIP ទុក ដើម្បី Build ដោយមិន upload ម្តងទៀត
-    body["upload_id"] = zipbuild.save_upload(data, name)
+    body["upload_id"] = zipbuild.save_upload_path(data, name)
     return jsonify(body)
 
 
