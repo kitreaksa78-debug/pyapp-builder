@@ -481,6 +481,17 @@ jobs:
             fi
           fi
           if [ "$STATUS" -ne 0 ]; then
+            # Maven Central ឆ្លើយ 429 (rate limit) ឬ network ដាច់ខ្លះៗ → build បរាជ័យទោះកូដល្អ។
+            # សាកម្តងទៀតបន្ទាប់ពីឈប់បន្តិច — អ្នកប្រើមិនត្រូវឃើញ error បណ្តោះអាសន្នជា error កូដទេ។
+            if grep -qE 'Received status code 429|Read timed out|Could not GET .*Connection reset' \
+                build.log 2>/dev/null; then
+              echo "Repository/network បណ្តោះអាសន្ន (429/timeout) — សាក build ម្តងទៀត"
+              sleep 30
+              STATUS=0
+              run_gradle || STATUS=$?
+            fi
+          fi
+          if [ "$STATUS" -ne 0 ]; then
             exit "$STATUS"
           fi
           # AAB ត្រូវបានចង់ តែ build.gradle គ្មាន release signing → bundleRelease អាចបរាជ័យ

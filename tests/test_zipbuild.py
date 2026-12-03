@@ -571,6 +571,25 @@ eq(len(ide.parse_problems(_stale_log)), 1,
 eq(ide.parse_problems(_stale_log + 'Welcome to Gradle 9.3.1!\n'), [],
    'Gradle 9.3.1 ដំណើរការរួច → សារ version-check មិនបង្ហាញទៀត')
 
+print('== Gradle error ដែលលាក់មូលហេតុជាន់ក្រោយ → បង្ហាញមូលហេតុពិត ==')
+_nested_log = (
+    '* What went wrong:\n'
+    "Could not resolve all artifacts for configuration 'classpath'.\n"
+    '> Could not resolve org.jetbrains.kotlin:kotlin-stdlib:2.2.21.\n'
+    "   Required by: buildscript of root project 'g'\n"
+    '   > Repository MavenRepo is disabled due to earlier error below:\n'
+    '      > Could not resolve org.ow2.asm:asm:9.9.\n'
+    '         > Could not get resource '
+    "'https://repo.maven.apache.org/maven2/org/ow2/asm/asm/9.9/asm-9.9.pom'.\n"
+    '            > Could not GET '
+    "'https://repo.maven.apache.org/maven2/org/ow2/asm/asm/9.9/asm-9.9.pom'. "
+    'Received status code 429 from server: Too Many Requests\n\n'
+    '* Try:\n')
+_nested = ide.parse_problems(_nested_log)
+eq(len(_nested), 1, 'nested cause → 1 problem (%d)' % len(_nested))
+ok(bool(_nested) and '429' in _nested[0]['message'],
+   'សារ Gradle រួមមូលហេតុពិត (429) មិនកាត់ត្រឹម «disabled due to earlier error»')
+
 print('== AGP → Gradle អប្បបរមា (ជ្រើស Gradle មុន build) ==')
 import pathlib
 import subprocess

@@ -861,6 +861,12 @@ _PROBLEM_PATTERNS = (
         r"(?P<sev>error|warning):\s*(?P<msg>.+)$"),
     re.compile(r"^(?P<sev>error|warning):\s*(?P<msg>.+)$"),
 )
+# មូលហេតុពិតដែល Gradle លាក់នៅបន្ទាត់ជាន់ក្រោយ (network/rate limit/artifact ខ្វះ)
+_CAUSE_LINE = re.compile(
+    r"Received status code|Could not GET|Could not HEAD|Read timed out|timed out"
+    r"|Connection reset|Could not find [\w.-]+:", re.I)
+_STATUS_LINE = re.compile(
+    r"Received status code|Read timed out|Connection reset|timed out", re.I)
 _SEVERITY = {"e": "error", "w": "warning", "error": "error", "warning": "warning"}
 # log ពី GitHub Actions API មកជាមួយ timestamp នៅដើមបន្ទាត់:
 # `2026-12-01T18:22:54.8382754Z e: file:///home/runner/…/Main.kt:12:3 …` →
@@ -926,6 +932,27 @@ def _gradle_config_problems(logs: str) -> list[dict]:
         # (ឧ. «Configuration cache state could not be cached…») ដែលបាំងមូលហេតុ។
         start = next((k for k, ln in enumerate(body) if ln.startswith(">")), 0)
         msg = " ".join(ln.lstrip("> ").strip() for ln in body[start:]).strip()
+        # Gradle បញ្ចប់ដោយ «… earlier error below:» ហើយដាក់មូលហេតុពិតនៅបន្ទាត់ជាន់ក្រោម
+        # (ឧ. «Could not GET … Received status code 429»). បើកាត់ត្រឹមនោះ អ្នកប្រើឃើញតែ
+        # «Repository … is disabled» ដែលមិនប្រាប់អ្វីទាល់តែសោះ — ទាញមូលហេតុមកបន្ថែម។
+        if "earlier error below" in msg or msg.endswith(":"):
+            strong = weak = ""
+            for extra in lines[i + 1:][:60]:
+                if not extra or extra.startswith(("* ", "BUILD ", "##[", "===== ")):
+                    continue
+                core = extra.lstrip("> ").strip()
+                if not core or core in msg:
+                    continue
+                # ជាន់ក្នុងបង្ហាញ «Could not get resource …» ដែលមិនប្រាប់មូលហេតុ — យកបន្ទាត់
+                # ដែលមាន status/timed out (429, 401…) បើមាន។
+                if not weak and _CAUSE_LINE.search(core):
+                    weak = core
+                if _STATUS_LINE.search(core):
+                    strong = core
+                    break
+            pick = strong or weak
+            if pick:
+                msg = (msg + " " + pick)[:600]
         if _plausible_message(msg):
             found.append({"file": "", "line": 0, "severity": "error",
                           "message": msg[:600]})
