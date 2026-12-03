@@ -128,6 +128,8 @@ STEP_SECONDS = {
     "Align and sign APK": 12,
     "Signature key": 4,
     "Build APK (Kotlin)": 130,
+    "Build AAB (bundleRelease)": 90,
+    "Collect AAB": 4,
     "Set up Flutter": 40,
     "Generate Flutter android shell": 30,
     "Build Flutter artifacts": 180,
@@ -169,6 +171,8 @@ STEP_KH = {
     "Align and sign APK": "Align + sign APK",
     "Signature key": "ពិនិត្យ key សម្រាប់ sign",
     "Build APK (Kotlin)": "Build APK (compile Kotlin → Android)",
+    "Build AAB (bundleRelease)": "Build AAB (bundleRelease)",
+    "Collect AAB": "ប្រមូល AAB",
     "Set up Flutter": "ដំឡើង Flutter SDK",
     "Generate Flutter android shell": "បង្កើត Android shell សម្រាប់ Flutter",
     "Build Flutter artifacts": "Build APK (Flutter)",
@@ -205,6 +209,7 @@ STEP_TYPES = {
     "Align and sign APK": _ANDROID_ONLY,
     "Signature key": _ANDROID_ONLY,
     "Build APK (Kotlin)": _ANDROID_ONLY,
+    "Build AAB (bundleRelease)": _ANDROID_ONLY,
     "Read app metadata": _NON_ANDROID,
     "Web/HTML5 needs WebView wrapper": ("web",),
     "Unreal Engine is not buildable here": ("unreal",),
@@ -365,6 +370,9 @@ class GitHub:
             if name.startswith("Post ") or name == "Complete job":
                 continue
             if not _step_applies(name, project_type):
+                continue
+            if name == "Summarize build errors" and not failed:
+                # ជំហាននេះរត់តែពេល build បរាជ័យ (if: failure()) — មិនបង្ហាញជាមុន
                 continue
             conclusion = (step.get("conclusion") or "").lower()
             if conclusion == "skipped":

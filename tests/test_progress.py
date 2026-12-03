@@ -53,13 +53,16 @@ class FakeGitHub(app.GitHub):
         return {"jobs": [{"steps": self._steps}]}
 
 
-def progress(project_type, current="", done_names=(), skipped=()):
+def progress(project_type, current="", done_names=(), skipped=(), failed_name=""):
     steps = []
     for name in ALL_STEPS:
         entry = {"name": name, "status": "queued", "conclusion": None}
         if name in done_names:
             entry["status"] = "completed"
             entry["conclusion"] = "success"
+        if name == failed_name:
+            entry["status"] = "completed"
+            entry["conclusion"] = "failure"
         if name in skipped:
             entry["status"] = "completed"
             entry["conclusion"] = "skipped"
@@ -89,6 +92,9 @@ ok("ពិនិត្យ file project" in _n, "បង្ហាញជំហា�
 ok("Build APK (compile)" in _n, "បង្ហាញ Build APK")
 ok("អាន metadata របស់ app" not in _n, "មិនបង្ហាញ Read app metadata")
 ok(_p["step"] == "កែសិទ្ធិ file ពី ZIP", "ជំហានបច្ចុប្បន្នជាខ្មែរ")
+ok("សរុប error ពី build" not in _n, "មិនបង្ហាញ «សរុប error» ពេល build មិនបរាជ័យ")
+_pf = progress("android", "Build APK (compile)", base, failed_name="Build APK")
+ok("សរុប error ពី build" in names(_pf), "បង្ហាញ «សរុប error» ពេល build បរាជ័យ")
 ok(0 < _p["percent"] < 50, "គណនាតែជំហានពាក់ព័ន្ធ (បាន {}%)".format(_p["percent"]))
 
 print("== Flutter project")
@@ -109,7 +115,9 @@ ok("ពិនិត្យ file project" not in _n, "មិនបង្ហាញ�
 print("== មិនដឹងប្រភេទ (មិនបដិសេធ — បង្ហាញទាំងអស់)")
 _p = progress("", "", ())
 _n = names(_p)
-ok(len(_n) == len(ALL_STEPS) - 1, "បង្ហាញជំហានទាំងអស់ (%d)" % len(_n))
+_shown_all = [s for s in ALL_STEPS
+              if s not in ("Complete job", "Summarize build errors")]
+ok(len(_n) == len(_shown_all), "បង្ហាញជំហានទាំងអស់ (%d)" % len(_n))
 ok("Set up job" not in _n, "ឈ្មោះទាំងអស់ជាខ្មែរ")
 
 print("== ជំហាន skipped មិនបង្ហាញ")
@@ -120,12 +128,14 @@ ok("ដំឡើង Flutter SDK" not in _n, "លាក់ជំហាន skipped
 ok("Build APK (buildozer)" not in _n, "លាក់ជំហាន skipped ទីពីរ")
 
 print("== បកប្រែគ្រប់ជំហានក្នុង workflow")
-_yml = (pathlib.Path(ROOT) / ".github" / "workflows" / "build-zip-apk.yml").read_text(
-    encoding="utf-8")
-_step_names = [s.strip() for s in re.findall(r"^ {6}- name: (.+)$", _yml, re.M)]
-ok(bool(_step_names), "អានជំហានពី workflow បាន (%d)" % len(_step_names))
-_missing = [s for s in _step_names if s not in app.STEP_KH]
-ok(not _missing, "គ្រប់ជំហានមានឈ្មោះខ្មែរ" + (": %r" % _missing if _missing else ""))
+for _wf in ("build-zip-apk.yml", "build-kotlin-apk.yml"):
+    _yml = (pathlib.Path(ROOT) / ".github" / "workflows" / _wf).read_text(
+        encoding="utf-8")
+    _step_names = [s.strip() for s in re.findall(r"^ {6}- name: (.+)$", _yml, re.M)]
+    ok(bool(_step_names), "អានជំហានពី %s បាន (%d)" % (_wf, len(_step_names)))
+    _missing = [s for s in _step_names if s not in app.STEP_KH]
+    ok(not _missing, "គ្រប់ជំហានមានឈ្មោះខ្មែរ (%s)" % _wf
+       + (": %r" % _missing if _missing else ""))
 
 print()
 if fails:
