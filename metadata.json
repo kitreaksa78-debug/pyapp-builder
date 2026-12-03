@@ -1,0 +1,6 @@
+{
+  "name": "Pool Aim Assist",
+  "description": "Native Android computer-vision pool table, six-pocket, ball, and trajectory overlay assistant.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
