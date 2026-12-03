@@ -272,6 +272,38 @@ jobs:
             fi
           fi
           if [ "$STATUS" -ne 0 ]; then
+            # Gradle configure អាន file config ជា dotfile (`.env.example`, `.editorconfig`…) តែ
+            # ZIP មិនមានវា (.gitignore ឬ agent មិនបានបង្កើត) → «The file '…' could not be
+            # found» ហើយ build ឈប់មុន compile។ បង្កើត file ទទេតែ dotfile ដែល Gradle ចង់
+            # រួច build ម្តងទៀត — ដូច debug keystore ដែលយើងបង្កើតឲ្យ project ដែលខ្វះវា។
+            grep -oE "The file '[^']+' could not be found" build.log 2>/dev/null \
+              | sed -E "s/^The file '//; s/' could not be found$//" | sort -u | head -5 \
+              > /tmp/missing-files.txt || true
+            MADE=""
+            while IFS= read -r f; do
+              [ -n "$f" ] || continue
+              case "$f" in
+                "$GITHUB_WORKSPACE"/*) rel="${f#"$GITHUB_WORKSPACE"/}" ;;
+                *) rel="${f#./}" ;;
+              esac
+              base=$(basename "$rel")
+              case "$base" in
+                .env|.env.*|.editorconfig|.nvmrc|.npmrc|.yarnrc) ;;
+                *) continue ;;
+              esac
+              [ -e "$rel" ] && continue
+              mkdir -p "$(dirname "$rel")" 2>/dev/null || true
+              : > "$rel" || continue
+              MADE="$MADE $rel"
+            done < /tmp/missing-files.txt
+            if [ -n "$MADE" ]; then
+              echo "Gradle អាន file dotfile ដែល ZIP មិនមាន — បង្កើតទទេ:$MADE"
+              echo "::warning::បង្កើត file ទទេសម្រាប់ build (Gradle អានវា):$MADE — បើត្រូវការ value ពិត បញ្ចូល file នោះក្នុង ZIP"
+              STATUS=0
+              run_gradle || STATUS=$?
+            fi
+          fi
+          if [ "$STATUS" -ne 0 ]; then
             exit "$STATUS"
           fi
           # AAB ត្រូវបានចង់ តែ build.gradle គ្មាន release signing → bundleRelease អាចបរាជ័យ

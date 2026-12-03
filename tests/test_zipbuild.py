@@ -421,6 +421,8 @@ ok('setup-java' in wf and 'setup-android' in wf, 'workflow ដំឡើង JDK +
 ok('build.log' in wf, 'workflow ផ្សព្វផ្សាយ build.log')
 ok('out/app.apk' in wf, 'workflow ផ្សព្វផ្សាយ app.apk')
 ok('${{ inputs.tag }}' in wf, 'workflow ប្រើ tag ពី dispatch')
+ok("could not be found" in wf and '.env.example' in wf,
+   'workflow បង្កើត dotfile ទទេ ពេល Gradle អាន file ដែល ZIP មិនមាន')
 
 print('== project ដើមគ្រប់ mode (IDE) build បាន ==')
 import androidproject  # noqa: E402
