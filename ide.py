@@ -223,6 +223,36 @@ def repair_gradle_scripts(files: dict) -> dict:
     return out
 
 
+_USE_ANDROIDX_RE = re.compile(r"(?im)^\s*android\.useAndroidX\s*=.*$")
+
+
+def repair_gradle_properties(files: dict) -> dict:
+    """Project ដែលប្រើ dependency `androidx.*` តែគ្មាន `android.useAndroidX=true` →
+    Gradle បរាជ័យមុន compile ("contains AndroidX dependencies, but the
+    android.useAndroidX property is not enabled") ហើយគ្មាន APK។ បន្ថែម/កែ property
+    តែមួយនេះ — មិនប៉ះបន្ទាត់ផ្សេង និងគ្មាន androidx → មិនធ្វើអ្វី។
+    """
+    out = dict(files or {})
+    if not any(isinstance(c, str) and "androidx." in c for c in out.values()):
+        return out
+    props = next((p for p in out if _base(p) == "gradle.properties"), "")
+    if not props:
+        if not any(_base(p) in _ANDROID_GRADLE for p in out):
+            return out
+        out["gradle.properties"] = "android.useAndroidX=true\n"
+        return out
+    content = out.get(props)
+    if not isinstance(content, str):
+        return out
+    if _USE_ANDROIDX_RE.search(content):
+        fixed = _USE_ANDROIDX_RE.sub("android.useAndroidX=true", content)
+    else:
+        fixed = content.rstrip() + "\nandroid.useAndroidX=true\n"
+    if fixed != content:
+        out[props] = fixed
+    return out
+
+
 _KOTLIN_STDLIB_FIX = """
 // PyApp Builder: Kotlin 1.8+ merged jdk7/jdk8 into kotlin-stdlib.
 // Old transitive jdk7/jdk8 artifacts duplicate classes in the APK.
@@ -781,6 +811,11 @@ def _decode_icon(value: str, max_bytes: int) -> bytes | None:
     return blob
 
 
+# GitHub Actions សរសេរ ANSI color (`\x1b[36;1m…\x1b[0m`) ក្នុង log — មិនគួរបង្ហាញ
+# ឬបំផ្លាញការអាន error ទេ។
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
 def _logs_for(run_url: str, repo: str, token: str) -> dict:
     m = re.search(r"/actions/runs/(\d+)", run_url or "")
     if not (m and repo and token):
@@ -798,16 +833,22 @@ def _logs_for(run_url: str, repo: str, token: str) -> dict:
     except Exception as exc:  # noqa: BLE001 — log គ្រាន់ជាព័ត៌មានបន្ថែម
         return {"logs": "", "note": f"អាន log មិនបាន: {exc}"}
     text = []
+    # log ដំឡើង SDK/setup ធំរាប់រយ KB ហើយមិនពាក់ព័ន្ធ — បើរក្សាទាំងអស់ ការកាត់
+    # 60 KB នឹងកាត់ log របស់ជំហាន Build APK (កន្លែង error ពិត) ចោល។
+    skip = ("0_build user project", "system.txt")
     try:
         with zipfile.ZipFile(io.BytesIO(blob)) as zf:
             for info in zf.infolist():
-                if info.filename.endswith(".txt"):
-                    text.append(f"===== {posixpath.basename(info.filename)} =====")
-                    text.append(zf.read(info).decode("utf-8", "replace"))
+                name = posixpath.basename(info.filename)
+                if (not info.filename.endswith(".txt") or name.startswith(skip)
+                        or "Android SDK" in name):
+                    continue
+                text.append(f"===== {name} =====")
+                text.append(zf.read(info).decode("utf-8", "replace"))
     except zipfile.BadZipFile:
         text.append(blob.decode("utf-8", "replace"))
-    joined = "\n".join(text)
-    return {"logs": joined[-60000:], "note": ""}
+    joined = _ANSI_RE.sub("", "\n".join(text))
+    return {"logs": joined[-120000:], "note": ""}
 
 
 # ---------------------------------------------------------------- diagnostics
@@ -829,7 +870,9 @@ _TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+Z\s?")
 
 
 def _strip_ts(line: str) -> str:
-    return _TS_RE.sub("", line, count=1)
+    # `Z\s?` សល់ space មួយ (ពេលមាន ២) → ត្រូវ lstrip ដើម្បីឲ្យ `^error:` និង prefix
+    # ផ្សេងទៀតផ្គូផ្គងបានត្រឹមត្រូវ។
+    return _TS_RE.sub("", line, count=1).lstrip()
 MAX_PROBLEMS = 200
 # `/home/runner/work/<repo>/<repo>/…` = checkout root របស់ GitHub Actions → ដកចេញ
 _RUNNER_RE = re.compile(r"^.*/work/[^/]+/[^/]+/(.+)$")
@@ -863,21 +906,26 @@ def _gradle_config_problems(logs: str) -> list[dict]:
     text = (logs or "").replace("\r", "")
     if "What went wrong:" not in text:
         return []
-    lines = [_strip_ts(ln.strip()) for ln in text.split("\n")]
+    lines = [_strip_ts(_ANSI_RE.sub("", ln.strip())) for ln in text.split("\n")]
     found: list[dict] = []
     for i, line in enumerate(lines):
-        if not line.endswith("What went wrong:"):
+        # ត្រូវជា header ពិតរបស់ Gradle។ បន្ទាត់ដូច `31:* What went wrong:` គឺ grep
+        # របស់ជំហាន «សរុប error» — បើយកវាធ្វើ header នោះ body នឹងលេប log ព្រុស
+        # របស់ជំហានបន្ទាប់ទាំងអស់ (Problems បង្ហាញសារឥតបានការ)។
+        if line != "* What went wrong:":
             continue
         body: list[str] = []
         for nxt in lines[i + 1:]:
-            if not nxt:
-                if body:
-                    break
-                continue
-            if nxt.startswith(("* ", "BUILD ", "##[")):
+            if not nxt or nxt.startswith(("* ", "BUILD ", "##[", "===== ",
+                                          "> Task", ":", "The following ")):
                 break
-            body.append(nxt.lstrip("> ").strip())
-        msg = " ".join(body).strip()
+            body.append(nxt)
+            if len(body) >= 6:
+                break
+        # Gradle ដាក់មូលហេតុពិតបន្ទាប់ពី `> ` — បន្ទាត់មុនវាច្រើនតែជា noise
+        # (ឧ. «Configuration cache state could not be cached…») ដែលបាំងមូលហេតុ។
+        start = next((k for k, ln in enumerate(body) if ln.startswith(">")), 0)
+        msg = " ".join(ln.lstrip("> ").strip() for ln in body[start:]).strip()
         if msg:
             found.append({"file": "", "line": 0, "severity": "error",
                           "message": msg[:600]})
@@ -905,8 +953,11 @@ def parse_problems(logs: str) -> list[dict]:
     out: list[dict] = []
     seen: set[tuple] = set()
     for raw in (logs or "").replace("\r", "").split("\n"):
-        line = _strip_ts(raw.strip())
+        line = _strip_ts(_ANSI_RE.sub("", raw.strip()))
         if not line or len(line) > 800:
+            continue
+        # header ឯកសារ log និង workflow command មិនមែន error របស់ project ទេ
+        if line.startswith(("===== ", "##[")):
             continue
         for pattern in _PROBLEM_PATTERNS:
             m = pattern.match(line)
@@ -1043,6 +1094,7 @@ def create_blueprint(create_job, validate_common, repo: str, token: str,
                 project = repair_android_sources(project)
                 # settings.gradle ដែលសរសេរខុស (ឧ. FAIL_ON_PROJECT_REPOSISORIES) → build មិនរត់
                 project = repair_gradle_scripts(project)
+                project = repair_gradle_properties(project)
                 project = repair_kotlin_stdlib(project)
                 # CI អាន artifact/gradle_task ពី marker — រក្សា key ដែលអ្នកប្រើដាក់រួច
                 marker = {"type": "android", "artifact": artifact}

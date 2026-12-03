@@ -520,6 +520,53 @@ if _probs:
 ok(ide.parse_problems('no failure here') == [], 'log ធម្មតា → គ្មាន problem')
 ok(ide.parse_problems('') == [], 'log ទទេ → គ្មាន problem')
 
+print('== problems: log ព្រុសរបស់ workflow មិនក្លាយជា error ==')
+_noisy_log = "\n".join([
+    '2026-12-03T17:02:12.9029080Z ##[group]Run touch build.log',
+    '2026-12-03T17:02:12.9125097Z 29:FAILURE: Build failed with an exception.',
+    '2026-12-03T17:02:12.9125343Z 31:* What went wrong:',
+    '===== 33_Collect artifacts.txt =====',
+    '2026-12-03T17:02:12.9144047Z ##[group]Run touch build.log',
+    '2026-12-03T17:02:12.9250071Z build log lines: 516',
+    '2026-12-03T17:02:12.9307134Z ##[error]Process completed with exit code 1.',
+])
+eq(ide.parse_problems(_noisy_log), [],
+   'grep «What went wrong» + header log មិនបង្កើត problem ក្លែងក្លាយ')
+_ansi_log = (
+    '\x1b[31m* What went wrong:\x1b[0m\n'
+    '\x1b[31m> Configuration `:app:debugRuntimeClasspath` contains AndroidX '
+    'dependencies, but the `android.useAndroidX` property is not enabled\x1b[0m\n'
+    '\x1b[31m  Set `android.useAndroidX=true` in the `gradle.properties` file '
+    'and retry.\x1b[0m\n'
+    '\n')
+_ansi_probs = ide.parse_problems(_ansi_log)
+eq(len(_ansi_probs), 1, 'Gradle error ដែលមាន ANSI → 1 problem')
+if _ansi_probs:
+    ok('\x1b' not in _ansi_probs[0]['message'], 'ANSI color ត្រូវដកចេញពីសារ')
+    ok('android.useAndroidX' in _ansi_probs[0]['message'],
+       'problem រក្សាមូលហេតុ Gradle ពិត')
+
+print('== gradle.properties: androidx ត្រូវ useAndroidX=true ==')
+_gp = ide.repair_gradle_properties({
+    'gradle.properties': 'org.gradle.jvmargs=-Xmx2g\n# keep me\n',
+    'app/build.gradle.kts': 'dependencies { implementation("androidx.appcompat:appcompat:1.7.0") }',
+})
+ok('android.useAndroidX=true' in _gp['gradle.properties'],
+   'ខ្វះ useAndroidX → បន្ថែម (កាត់បញ្ហា AndroidX មុន compile)')
+ok('# keep me' in _gp['gradle.properties'], 'បន្ទាត់ដើមរក្សាដូចដើម')
+_eq_gp = ide.repair_gradle_properties({
+    'gradle.properties': 'android.useAndroidX=false\n',
+    'build.gradle': 'implementation "androidx.core:core:1.13.0"',
+})
+ok('android.useAndroidX=true' in _eq_gp['gradle.properties'],
+   'useAndroidX=false + androidx → កែជា true')
+_plain_gp = ide.repair_gradle_properties({
+    'gradle.properties': 'org.gradle.jvmargs=-Xmx1g\n',
+    'build.gradle': 'implementation "com.squareup.okhttp3:okhttp:4.12.0"',
+})
+eq(_plain_gp['gradle.properties'], 'org.gradle.jvmargs=-Xmx1g\n',
+   'គ្មាន androidx → មិនប៉ះ gradle.properties')
+
 print('== problems ពេល build ជោគជ័យ ==')
 _ok_probs = [
     {'file': 'app/build.gradle.kts', 'line': 3, 'severity': 'error',
