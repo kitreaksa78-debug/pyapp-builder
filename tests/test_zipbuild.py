@@ -559,6 +559,47 @@ if _ansi_probs:
     ok('android.useAndroidX' in _ansi_probs[0]['message'],
        'problem រក្សាមូលហេតុ Gradle ពិត')
 
+print('== Gradle version-check ដែល pipeline ដោះរួច → មិនបង្ហាញជា error ==')
+_stale_log = (
+    'FAILURE: Build failed with an exception.\n\n'
+    '* What went wrong:\n'
+    "Failed to apply plugin 'com.android.internal.version-check'.\n"
+    '> Minimum supported Gradle version is 9.3.1. Current version is 8.14.3.\n\n'
+    '* Try:\n')
+eq(len(ide.parse_problems(_stale_log)), 1,
+   'គ្មានការព្យាយាមថ្មី → error version-check នៅតែបង្ហាញ')
+eq(ide.parse_problems(_stale_log + 'Welcome to Gradle 9.3.1!\n'), [],
+   'Gradle 9.3.1 ដំណើរការរួច → សារ version-check មិនបង្ហាញទៀត')
+
+print('== AGP → Gradle អប្បបរមា (ជ្រើស Gradle មុន build) ==')
+import pathlib
+import subprocess
+import tempfile
+
+
+def _agp_need(files):
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, body in files.items():
+            path = pathlib.Path(tmp, name)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(body, encoding='utf-8')
+        done = subprocess.run(
+            [sys.executable, os.path.join(ROOT, '.pyapp-tools', 'agp_gradle.py')],
+            cwd=tmp, capture_output=True, text=True)
+        return done.stdout.strip()
+
+
+eq(_agp_need({'build.gradle.kts': ROOT_BUILD}), '8.7',
+   'AGP 8.5.2 → Gradle 8.7')
+eq(_agp_need({'build.gradle.kts': 'plugins { id("com.android.application") '
+                               'version "9.1.1" apply false }'}), '9.3.1',
+   'AGP 9.1.1 → Gradle 9.3.1')
+eq(_agp_need({'app/build.gradle.kts': 'buildscript { classpath('
+                                    '"com.android.tools.build:gradle:9.1.0") }'}),
+   '9.3.1', 'buildscript classpath AGP → Gradle ត្រូវ')
+eq(_agp_need({'build.gradle': 'plugins { id "org.jetbrains.kotlin.jvm" version "1.9.0" }'}),
+   '', 'គ្មាន AGP → គ្មានតម្រូវការ Gradle')
+
 print('== gradle.properties: androidx ត្រូវ useAndroidX=true ==')
 _gp = ide.repair_gradle_properties({
     'gradle.properties': 'org.gradle.jvmargs=-Xmx2g\n# keep me\n',

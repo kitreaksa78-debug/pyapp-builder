@@ -291,6 +291,44 @@ jobs:
           [ -n "$CMD" ] || CMD="gradle"
           echo "GRADLE_CMD=$CMD" >> "$GITHUB_ENV"
 
+      - name: Match gradle to AGP
+        if: steps.kind.outputs.type == 'android'
+        run: |
+          # project ដែលគ្មាន gradlew (ឬ wrapper ចាស់) ប្រើ Gradle ដំឡើងស្រាប់ — វាអាចចាស់ជាង
+          # AGP តម្រូវ (ឧ. AGP 9.1 → Gradle 9.3.1) ហើយ build ឈប់ភ្លាមមុន compile ដោយ
+          # «Minimum supported Gradle version is 9.3.1». រកតម្រូវការរបស់ AGP រួចប្តូរទៅ Gradle
+          # ត្រូវនោះមុន build — error ដែលឃើញក្នុងផ្ទាំង Build ក្លាយជា error ពិតរបស់កូដ។
+          NEED=$(python3 .pyapp-tools/agp_gradle.py 2>/dev/null || true)
+          if [ -z "$NEED" ]; then
+            echo "រក version AGP មិនឃើញ → ប្រើ $GRADLE_CMD ដូចដើម"
+            exit 0
+          fi
+          HAVE=$("$GRADLE_CMD" --version 2>/dev/null \
+            | grep -oE '^Gradle [0-9]+(\.[0-9]+)+' | head -1 \
+            | grep -oE '[0-9]+(\.[0-9]+)+' || true)
+          echo "AGP តម្រូវការ Gradle $NEED · $GRADLE_CMD មាន ${HAVE:-?}"
+          NEWEST=$(printf '%s\n%s\n' "$HAVE" "$NEED" | sort -V | tail -1)
+          if [ -n "$HAVE" ] && [ "$NEWEST" = "$HAVE" ]; then
+            echo "Gradle $HAVE គ្រប់សម្រាប់ AGP — មិនប្តូរ"
+            exit 0
+          fi
+          echo "ទាញ Gradle $NEED មកប្រើ"
+          if ! curl -fsSL "https://services.gradle.org/distributions/gradle-$NEED-bin.zip" \
+              -o /tmp/gradle-agp.zip; then
+            echo "::warning::ទាញ Gradle $NEED មិនបាន — បន្តជាមួយ $GRADLE_CMD"
+            exit 0
+          fi
+          rm -rf /tmp/gradle-agp && mkdir -p /tmp/gradle-agp
+          unzip -q -o /tmp/gradle-agp.zip -d /tmp/gradle-agp
+          NEW=$(find /tmp/gradle-agp -maxdepth 3 -type f -name gradle | head -1)
+          if [ -z "$NEW" ]; then
+            echo "::warning::រក Gradle $NEED ក្នុង zip មិនឃើញ"
+            exit 0
+          fi
+          chmod +x "$NEW"
+          echo "GRADLE_CMD=$NEW" >> "$GITHUB_ENV"
+          echo "GRADLE_CMD → $NEW"
+
       - name: Prepare debug keystore
         if: steps.kind.outputs.type == 'android'
         run: |
@@ -323,6 +361,11 @@ jobs:
                   capture_output=True, text=True).stdout
               names += [n[2:] if n.startswith('./') else n for n in found.splitlines() if n]
           store = re.compile(r'storeFile\s*=?\s*(rootProject|project)?\s*\.?\s*file\(\s*["\']([^"\']+)["\']')
+          # `rootProject.file("${rootDir}/debug.keystore")` — ដោះ placeholder សិន។ បើមិនដោះ
+          # យើងបង្កើត `app/${rootDir}/debug.keystore` (ផ្លូវខុស) ហើយ Gradle នៅតែបរាជ័យ
+          # ដោយ «Keystore file '/…/debug.keystore' not found»។
+          root_dir_ref = re.compile(r'\$\{?\s*(?:project\.)?rootDir\s*\}?')
+          proj_dir_ref = re.compile(r'\$\{?\s*(?:project\.)?projectDir\s*\}?')
           strings = re.compile(r'(storePassword|keyAlias|keyPassword)\s*=?\s*["\']([^"\']*)["\']')
           made, seen = [], set()
           for name in names:
@@ -333,7 +376,12 @@ jobs:
                   continue
               values = dict(strings.findall(text))
               for owner, ref in store.findall(text):
-                  target = pathlib.Path(ref) if owner else path.parent / ref
+                  if root_dir_ref.search(ref):
+                      target = pathlib.Path(root_dir_ref.sub('', ref).lstrip('/'))
+                  elif proj_dir_ref.search(ref):
+                      target = path.parent / proj_dir_ref.sub('', ref).lstrip('/')
+                  else:
+                      target = pathlib.Path(ref) if owner else path.parent / ref
                   try:
                       target = target.resolve()
                   except OSError:

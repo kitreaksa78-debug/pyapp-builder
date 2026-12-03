@@ -933,6 +933,16 @@ def _gradle_config_problems(logs: str) -> list[dict]:
     if found and m:
         found[0]["file"] = _project_path(m.group(1))
         found[0]["line"] = int(m.group(2))
+    # «Minimum supported Gradle version is 9.3.1. Current version is 8.14.3» — ជំហាន Build
+    # ទាញ Gradle 9.3.1 មកប្រើ រួច build ម្តងទៀតដោយស្វ័យប្រវត្តិ។ បើ log បង្ហាញថា Gradle
+    # នោះបានដំណើរការពិត («Welcome to Gradle 9.3.1!») សារនេះជាការព្យាយាមមុន មិនមែន
+    # មូលហេតុចុងក្រោយទេ — បង្ហាញវាជា error គឺធ្វើឲ្យ Problems លេច error ក្លែងក្លាយ។
+    stale = [p for p in found
+             if (vm := re.search(r"Minimum supported Gradle version is (\d+(?:\.\d+)+)",
+                                 p["message"]))
+             and f"Welcome to Gradle {vm.group(1)}" in text]
+    if stale:
+        found = [p for p in found if p not in stale]
     return found
 
 
