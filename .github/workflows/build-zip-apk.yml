@@ -570,10 +570,14 @@ jobs:
           python3 -m pip install --upgrade pip setuptools wheel
           python3 -m pip install --upgrade buildozer cython
           yes | sdkmanager --licenses >/dev/null 2>&1 || true
-          # buildozer បង្កើត SDK ផ្ទាល់ខ្លួនតែ build-tools/aidl បាត់ → ប្រើ SDK របស់ runner
-          # ហើយដំឡើង NDK ដែល p4a ត្រូវការ
+          # buildozer ទាញ SDK ផ្ទាល់ខ្លួន តែ license មិនបាន accept → sdkmanager បរាជ័យ
+          # ("build-tools folder not found / Aidl not found"). ភ្ជាប់ SDK របស់ runner ទៅ path របស់វា
+          mkdir -p "$HOME/.buildozer/android/platform"
+          rm -rf "$HOME/.buildozer/android/platform/android-sdk"
+          ln -s "$ANDROID_HOME" "$HOME/.buildozer/android/platform/android-sdk"
           sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0" "ndk;25.2.9519653" >/dev/null \
             || echo "::warning::sdkmanager មិនដំឡើងបានពេញលេញ"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" --licenses >/dev/null 2>&1 || true
           NDK_DIR="$ANDROID_HOME/ndk/25.2.9519653"
           [ -d "$NDK_DIR" ] || NDK_DIR=$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | head -1)
           {
@@ -583,6 +587,7 @@ jobs:
             echo "NDKAPI=21"
           } >> "$GITHUB_ENV"
           ls "$ANDROID_HOME/build-tools" | head -5
+          ls "$HOME/.buildozer/android/platform/android-sdk/build-tools" | head -5
           ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | head -3 || true
 
       - name: Build Python artifacts (buildozer)
@@ -630,6 +635,8 @@ jobs:
           print("buildozer.spec: sdk/ndk កំណត់រួច")
           PY
           grep -E "^(android\.(sdk_path|ndk_path|api|minapi|ndk_api|accept_sdk_license)|requirements)" buildozer.spec || true
+          # ANDROIDSDK/NDK ក៏ជា env ដែល buildozer អានផងដែរ
+          export ANDROIDSDK="$ANDROIDSDK" ANDROIDNDK="$ANDROIDNDK" ANDROIDAPI="$ANDROIDAPI" NDKAPI="$NDKAPI"
           buildozer -v android debug 2>&1 | tee build.log
           mkdir -p out
           APK=$(find bin -name "*.apk" -print 2>/dev/null | head -1)
