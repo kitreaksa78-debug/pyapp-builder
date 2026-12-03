@@ -1236,7 +1236,9 @@
     var file = this.files && this.files[0];
     this.value = '';
     if (!file) return;
-    if (file.size > 200 * 1024 * 1024) return toast('ZIP ធំពេក (200MB)', true);
+    if (file.size > 200 * 1024 * 1024) return toast('ZIP ធំពេក (អតិបរមា 200MB)', true);
+    // ZIP ធំ (ច្រើន MB) មិនអាច import ចូល editor (memory browser + JSON) — build នៅ server
+    if (file.size > 40 * 1024 * 1024) return buildZipOnServer(file);
     var fd = new FormData();
     fd.append('file', file);
     status('importing…');
@@ -1378,6 +1380,46 @@
     var log = $('buildLog');
     log.hidden = false;
     log.textContent += line + '\n';
+  }
+
+  // ZIP ធំ → upload ទៅ server ដោយផ្ទាល់ (ZIP→APK ទ្រាំបាន 200MB) មិនបញ្ជូន file
+  // ត្រឡប់មក editor ទេ — បើធ្វើដូច្នេះ browser/worker នឹងអស់ memory។
+  function buildZipOnServer(file) {
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+    renderProblems([]);
+    $('buildLog').textContent = ''; $('buildLog').hidden = true;
+    $('buildSteps').innerHTML = '';
+    setProgress(1);
+    var mb = (file.size / 1048576).toFixed(1);
+    setBuildState('ZIP ' + mb + 'MB — upload ទៅ server (build ដោយផ្ទាល់)');
+    appendLog('POST /api/zip/inspect · ' + file.name + ' · ' + mb + 'MB');
+    $('buildBtn').disabled = true;
+    var fd = new FormData();
+    fd.append('zip', file);
+    fetch('/api/zip/inspect', {method: 'POST', body: fd})
+      .then(function (r) { return r.json().then(function (j) { return {ok: r.ok, j: j}; }); })
+      .then(function (res) {
+        if (!res.ok) throw new Error(res.j.error || 'ZIP មិនត្រឹមត្រូវ');
+        var info = res.j.info || {};
+        appendLog('ZIP ត្រឹមត្រូវ · ' + (info.kind || '') + ' · file ' + info.files);
+        setBuildState('បញ្ជូនទៅ GitHub Actions…');
+        var fd2 = new FormData();
+        fd2.append('upload_id', res.j.upload_id);
+        return fetch('/api/zip/build', {method: 'POST', body: fd2})
+          .then(function (r) { return r.json().then(function (j) { return {ok: r.ok, j: j}; }); });
+      })
+      .then(function (res) {
+        if (!res.ok) throw new Error(res.j.error || 'build request failed');
+        appendLog('job ' + res.j.id + ' · ' + res.j.status);
+        toast('ZIP បញ្ជូនរួច — build កំពុងដំណើរការ');
+        pollJob({id: res.j.id, status_url: '/api/jobs/' + res.j.id}, true);
+      })
+      .catch(function (e) {
+        $('buildBtn').disabled = false;
+        setProgress(0, 'bad');
+        setBuildState(e.message, 'bad');
+        appendLog('ERROR: ' + e.message);
+      });
   }
 
   function startBuild() {

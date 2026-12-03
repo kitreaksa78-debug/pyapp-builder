@@ -25,8 +25,8 @@ from mobileproject import (flutter_project_files, reactnative_project_files)
 
 MAX_FILES = 1000
 MAX_FILE_BYTES = 25 * 1024 * 1024        # 25 MB / file
-MAX_TOTAL_BYTES = 200 * 1024 * 1024      # 200 MB / project
-MAX_ZIP_BYTES = 200 * 1024 * 1024        # ZIP ដែល import (ត្រូវនឹង zipbuild)
+MAX_TOTAL_BYTES = 80 * 1024 * 1024       # 80 MB / project (editor កាន់ក្នុង memory + JSON)
+MAX_ZIP_BYTES = 40 * 1024 * 1024         # ZIP ដែល import ចូល editor (ធំជាង → server build)
 MAX_PATH_LEN = 180
 
 # បញ្ជី extension មកពី languages.py — ប្រភពតែមួយសម្រាប់ backend + editor។
