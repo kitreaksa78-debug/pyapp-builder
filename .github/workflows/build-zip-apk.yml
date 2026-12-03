@@ -15,7 +15,7 @@ jobs:
   apk:
     name: build user project
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -419,26 +419,61 @@ jobs:
           echo "GODOT_VERSION=$VER" >> "$GITHUB_ENV"
           ls "$TPL" | head -8
 
-      - name: Godot — export APK
+      - name: Godot — configure Android export
         if: steps.kind.outputs.type == 'godot'
         run: |
           set -eo pipefail
-          # debug keystore — Godot sign APK debug ដោយខ្លួនឯង
-          mkdir -p "$HOME/.android"
+          # Godot 4 headless បដិសេធ export ដោយ error ទទេ បើ project មិនបើក
+          # "Import ETC2 ASTC" (Android ត្រូវការ) — bug របស់ engine ដែលលាក់មូលហេតុ។
+          python3 - <<'PY'
+          import pathlib
+          path = pathlib.Path("project.godot")
+          lines = path.read_text(encoding="utf-8").splitlines()
+          if not any(l.strip().startswith("textures/vram_compression/import_etc2_astc") for l in lines):
+              if "[rendering]" in [l.strip() for l in lines]:
+                  out, done = [], False
+                  for line in lines:
+                      out.append(line)
+                      if line.strip() == "[rendering]" and not done:
+                          out.append("")
+                          out.append("textures/vram_compression/import_etc2_astc=true")
+                          done = True
+                  lines = out
+              else:
+                  lines += ["", "[rendering]", "", "textures/vram_compression/import_etc2_astc=true"]
+              path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+              print("ETC2/ASTC: បើកហើយ")
+          else:
+              print("ETC2/ASTC: មានស្រាប់")
+          PY
+          # editor settings — export headless អាន SDK/JDK/keystore ពីនេះ
+          mkdir -p "$HOME/.android" "$HOME/.config/godot"
           if [ ! -f "$HOME/.android/debug.keystore" ]; then
             keytool -genkeypair -v -keystore "$HOME/.android/debug.keystore" \
               -storetype PKCS12 -alias androiddebugkey -storepass android \
               -keypass android -keyalg RSA -keysize 2048 -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1
           fi
-          {
-            echo "GODOT_ANDROID_KEYSTORE_DEBUG_PATH=$HOME/.android/debug.keystore"
-            echo "GODOT_ANDROID_KEYSTORE_DEBUG_USER=androiddebugkey"
-            echo "GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD=android"
-          } >> "$GITHUB_ENV"
-          export GODOT_ANDROID_KEYSTORE_DEBUG_PATH="$HOME/.android/debug.keystore"
-          export GODOT_ANDROID_KEYSTORE_DEBUG_USER=androiddebugkey
-          export GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD=android
+          MAJOR=$(echo "$GODOT_VERSION" | cut -d. -f1-2)
+          for name in "editor_settings-${MAJOR}.tres" "editor_settings-${GODOT_VERSION}.tres"; do
+            cat > "$HOME/.config/godot/$name" <<EOF
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/android_sdk_path = "$ANDROID_HOME"
+          export/android/java_sdk_path = "$JAVA_HOME"
+          export/android/debug_keystore = "$HOME/.android/debug.keystore"
+          export/android/debug_keystore_user = "androiddebugkey"
+          export/android/debug_keystore_pass = "android"
+          EOF
+            echo "editor settings: $HOME/.config/godot/$name"
+          done
+          grep -A3 "\[rendering\]" project.godot || true
+
+      - name: Godot — export APK
+        if: steps.kind.outputs.type == 'godot'
+        run: |
+          set -eo pipefail
           # Android preset — ប្រើរបស់អ្នកប្រើ ឬបង្កើតថ្មី (prebuilt template, មិនត្រូវការ gradle build)
           PRESET=$(python3 - <<'PY'
           import json, pathlib, re
@@ -485,7 +520,11 @@ jobs:
           # import cache (.godot/) មុន export — បើគ្មាន ext_resource បាត់
           "$GODOT_PATH" --headless --path . --editor --quit 2>&1 | tail -5 || true
           "$GODOT_PATH" --headless --path . --export-debug "$PRESET" out/app.apk 2>&1 | tee build.log
-          test -s out/app.apk || (echo "::error::Godot export មិនបង្កើត APK — មើល build.log" && exit 1)
+          if [ ! -s out/app.apk ]; then
+            echo "::error::Godot export មិនបង្កើត APK — មើល build.log"
+            tail -30 build.log || true
+            exit 1
+          fi
           ls -l out/app.apk
 
       - name: Unity — check license
@@ -522,9 +561,29 @@ jobs:
       - name: Set up Python buildozer
         if: steps.kind.outputs.type == 'python'
         run: |
-          python3 -m pip install --upgrade pip
+          set -e
+          # python-for-android ត្រូវការ libs ទាំងនេះដើម្បី compile Python/SDL
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            libffi-dev libssl-dev autoconf automake libtool pkg-config zlib1g-dev \
+            libncurses5-dev libncursesw5-dev cmake libltdl-dev patch unzip
+          python3 -m pip install --upgrade pip setuptools wheel
           python3 -m pip install --upgrade buildozer cython
           yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          # buildozer បង្កើត SDK ផ្ទាល់ខ្លួនតែ build-tools/aidl បាត់ → ប្រើ SDK របស់ runner
+          # ហើយដំឡើង NDK ដែល p4a ត្រូវការ
+          sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0" "ndk;25.2.9519653" >/dev/null \
+            || echo "::warning::sdkmanager មិនដំឡើងបានពេញលេញ"
+          NDK_DIR="$ANDROID_HOME/ndk/25.2.9519653"
+          [ -d "$NDK_DIR" ] || NDK_DIR=$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | head -1)
+          {
+            echo "ANDROIDSDK=$ANDROID_HOME"
+            echo "ANDROIDNDK=$NDK_DIR"
+            echo "ANDROIDAPI=34"
+            echo "NDKAPI=21"
+          } >> "$GITHUB_ENV"
+          ls "$ANDROID_HOME/build-tools" | head -5
+          ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | head -3 || true
 
       - name: Build Python artifacts (buildozer)
         if: steps.kind.outputs.type == 'python'
@@ -539,7 +598,7 @@ jobs:
           source.dir = .
           source.include_exts = py,png,jpg,kv,atlas,json
           version = 1.0
-          requirements = python3
+          requirements = python3,kivy
           orientation = portrait
           android.permissions = INTERNET
           [buildozer]
@@ -547,6 +606,30 @@ jobs:
           warn_on_root = 1
           SPEC
           fi
+          # buildozer ត្រូវប្រើ SDK/NDK ដែលដំឡើងរួច (ផ្ទាល់ខ្លួនរបស់វាខ្វះ build-tools/aidl)
+          python3 - <<'PY'
+          import os, pathlib, re
+          path = pathlib.Path("buildozer.spec")
+          text = path.read_text(encoding="utf-8")
+          want = {
+              "android.sdk_path": os.environ["ANDROIDSDK"],
+              "android.ndk_path": os.environ["ANDROIDNDK"],
+              "android.accept_sdk_license": "True",
+              "android.api": "34",
+              "android.minapi": "21",
+              "android.ndk_api": "21",
+          }
+          lines = text.splitlines()
+          for key, value in want.items():
+              pattern = re.compile(r"^\s*%s\s*=" % re.escape(key))
+              if any(pattern.match(l) for l in lines):
+                  lines = [pattern.sub("%s = %s" % (key, value), l) if pattern.match(l) else l for l in lines]
+              else:
+                  lines.append("%s = %s" % (key, value))
+          path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+          print("buildozer.spec: sdk/ndk កំណត់រួច")
+          PY
+          grep -E "^(android\.(sdk_path|ndk_path|api|minapi|ndk_api|accept_sdk_license)|requirements)" buildozer.spec || true
           buildozer -v android debug 2>&1 | tee build.log
           mkdir -p out
           APK=$(find bin -name "*.apk" -print 2>/dev/null | head -1)
@@ -576,7 +659,7 @@ jobs:
         if: failure()
         run: |
           touch build.log
-          ERR=$(grep -nE "(^|[^A-Za-z])error:|error: |FAILURE:|What went wrong|Execution failed|Permission denied" build.log | head -20 || true)
+          ERR=$(grep -nE "(^|[^A-Za-z])error:|error: |FAILURE:|What went wrong|Execution failed|Permission denied|ERROR:" build.log | head -20 || true)
           if [ -n "$ERR" ]; then
             echo "::error::build បរាជ័យ — មូលហេតុពី log:"
             echo "$ERR"
