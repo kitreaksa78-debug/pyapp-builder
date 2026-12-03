@@ -831,15 +831,27 @@ _TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+Z\s?")
 def _strip_ts(line: str) -> str:
     return _TS_RE.sub("", line, count=1)
 MAX_PROBLEMS = 200
-_SRC_MARKERS = ("app/src/main/", "src/main/", "/src/")
+# `/home/runner/work/<repo>/<repo>/…` = checkout root របស់ GitHub Actions → ដកចេញ
+_RUNNER_RE = re.compile(r"^.*/work/[^/]+/[^/]+/(.+)$")
+_LONG_PATH = 80
 
 
-def _short_path(path: str) -> str:
-    """`/home/runner/work/app/app/src/main/java/…/MainActivity.kt` → path ក្នុង project។"""
-    for marker in _SRC_MARKERS:
-        if marker in path:
-            return path.split(marker, 1)[1]
-    return path.rsplit("/", 1)[-1]
+def _project_path(path: str) -> str:
+    """`file:///home/runner/work/app/app/app/src/main/java/…/MainActivity.kt`
+    → `app/src/main/java/…/MainActivity.kt` (ផ្លូវពេញក្នុង project)។
+
+    រក្សាផ្លូវពេញ ដើម្បីឲ្យរក file ងាយ; កាត់ខ្លីតែពេលផ្លូវវែងពិតៗ (ក្រៅ checkout)។
+    """
+    p = (path or "").strip().replace("\\", "/")
+    p = re.sub(r"^file:/+", "", p)
+    m = _RUNNER_RE.match(p)
+    if m:
+        p = m.group(1)
+    if len(p) > _LONG_PATH:
+        parts = p.split("/")
+        if len(parts) > 4:
+            p = parts[0] + "/…/" + "/".join(parts[-3:])
+    return p
 
 
 def _gradle_config_problems(logs: str) -> list[dict]:
@@ -871,7 +883,7 @@ def _gradle_config_problems(logs: str) -> list[dict]:
                           "message": msg[:600]})
     m = re.search(r"(?:Settings|Build) file '([^']+)' line: (\d+)", text)
     if found and m:
-        found[0]["file"] = _short_path(m.group(1))
+        found[0]["file"] = _project_path(m.group(1))
         found[0]["line"] = int(m.group(2))
     return found
 
@@ -898,7 +910,7 @@ def parse_problems(logs: str) -> list[dict]:
             if not msg or msg.startswith("BUILD "):
                 continue
             severity = _SEVERITY.get((gd.get("sev") or "error").lower(), "error")
-            file = _short_path(gd.get("file") or "")
+            file = _project_path(gd.get("file") or "")
             try:
                 lineno = int(gd.get("line") or 0)
             except (TypeError, ValueError):

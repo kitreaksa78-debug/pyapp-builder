@@ -1567,6 +1567,14 @@
     }
     return '';
   }
+  // បង្ហាញផ្លូវពេញក្នុង project; កាត់ខ្លីតែពេលវែងពិតៗ (ផ្លូវពេញនៅក្នុង title)
+  function displayPath(p) {
+    p = String(p || '');
+    if (p.length <= 72) return p;
+    var parts = p.split('/');
+    if (parts.length <= 4) return p;
+    return parts[0] + '/…/' + parts.slice(-2).join('/');
+  }
   function renderProblems(items) {
     var host = $('problems');
     if (!host) return;
@@ -1580,7 +1588,7 @@
         (p.severity === 'warning' ? '#d29922' : '#f85149') +
         ';font:12px/1.5 ui-monospace,monospace;cursor:' +
         (target ? 'pointer' : 'default') + ';color:#c9d1d9';
-      row.textContent = (p.file ? p.file + (p.line ? ':' + p.line : '') + ' · ' : '') + p.message;
+      row.textContent = (p.file ? displayPath(p.file) + (p.line ? ':' + p.line : '') + ' · ' : '') + p.message;
       row.title = p.severity + (p.file ? ' — ' + p.file : '');
       row.onclick = function () { if (target) openFile(target); };
       host.appendChild(row);

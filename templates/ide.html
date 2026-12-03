@@ -229,12 +229,12 @@ window.IDE_CONFIG = {
   var RE_E = new RegExp('^[ew]:\\s+file:\\/\\/(.+?):(\\d+):(\\d+)\\s+(.+)$');
   var RE_J = new RegExp('^(.+?\\.(?:' + EXT + ')):(\\d+):\\s*(error|warning|note):\\s*(.+)$');
 
+  // ផ្លូវពេញក្នុង project (app/src/main/…); ដកតែ prefix checkout របស់ runner
   function shortPath(p) {
-    p = String(p || '').replace(/\\/g, '/');
-    var i = p.lastIndexOf('/src/');
-    if (i >= 0) return p.slice(i + 1);
-    i = p.lastIndexOf('/app/');
-    if (i >= 0) return p.slice(i + 1);
+    p = String(p || '').replace(/\\/g, '/').replace(/^file:\/\/+/, '');
+    var m = p.match(/^.*\/work\/[^/]+\/[^/]+\/(.+)$/);
+    if (m) return m[1];
+    if (p.charAt(0) !== '/') return p;
     var parts = p.split('/');
     return parts[parts.length - 1] || p;
   }

@@ -762,12 +762,21 @@ _ts_log = "\n".join([
 ])
 _pr = ide.parse_problems(_ts_log)
 ok(len(_pr) == 2, 'timestamp ដើមបន្ទាត់ត្រូវដកចេញ → parse បាន %d error' % len(_pr))
-eq(_pr[0]['file'] if _pr else '', 'java/com/x/MainActivity.kt', 'problem file ខ្លី')
+eq(_pr[0]['file'] if _pr else '', 'app/src/main/java/com/x/MainActivity.kt',
+   'problem បង្ហាញផ្លូវពេញក្នុង project (រក file ងាយ)')
 eq(_pr[0]['line'] if _pr else 0, 42, 'problem line')
 eq(_pr[0]['message'] if _pr else '', 'Unresolved reference: mediaProjection',
    'problem message គ្មាន col/«error:» ស្ទួន')
 ok(all('Compilation error' not in p['message'] for p in _pr),
    'សារសង្ខេប «Compilation error» មិនបាំង error ពិត')
+_rel = ide.parse_problems('java/com/x/MainActivity.kt:7: error: cannot find symbol')
+eq(_rel[0]['file'] if _rel else '', 'java/com/x/MainActivity.kt',
+   'ផ្លូវ relative រក្សាដូចដើម (មិនកាត់ខ្លី)')
+_long = ide.parse_problems(
+    'e: file:///home/runner/.gradle/caches/8.7/transforms/' + 'a' * 40 +
+    '/kotlin/SomeGeneratedFile.kt:5:1 error: boom')
+ok(_long and len(_long[0]['file']) <= 80 and _long[0]['file'].endswith('SomeGeneratedFile.kt'),
+   'ផ្លូវវែងពិតៗ (ក្រៅ project) → កាត់ខ្លីតែពេលវែង')
 
 print('')
 if fails:
