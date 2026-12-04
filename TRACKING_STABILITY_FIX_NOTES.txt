@@ -1,0 +1,11 @@
+Pool Aim Assist - Tracking Stability Fix
+
+Changes:
+1. OverlayView now suppresses the live white path if it is not anchored near cueAimLine.first.
+2. It suppresses paths with points outside the detected table bounds or implausible segment jumps.
+3. Local-contact overlays (ghost ball / contact marker / object path) are drawn only when the current frame explicitly confirms localContactDetected and contactedBall is present.
+
+Important:
+- This is a conservative rendering/filtering fix. It prevents obviously invalid paths from being drawn; it does not guarantee target-ball detection.
+- No APK build or on-device test was run in this environment.
+- If the white path disappears, the detector's origin/path data needs further calibration rather than weakening the validation.
