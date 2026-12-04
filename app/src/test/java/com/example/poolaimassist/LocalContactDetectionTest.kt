@@ -1,0 +1,462 @@
+package com.example.poolaimassist
+
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.roundToInt
+import kotlin.math.sin
+
+class LocalContactDetectionTest {
+
+    private val tableDetector = TableDetector()
+    private val localContactDetector = LocalContactDetector()
+
+    @Test
+    fun `C1 detects only contacted ball in local zone along white aim ray`() {
+        val w = 640
+        val h = 320
+        val bounds = RectBounds(90f, 52f, 550f, 272f)
+        val cueCenter = Pt(200f, 160f)
+        val targetCenter = Pt(380f, 168f) // Slight cut angle along near-horizontal ray
+        val decoyCenter = Pt(380f, 95f)   // Decoy ball outside aiming corridor must be ignored
+        val r = 11f
+        val dir = Pt(1f, 0f)
+
+        val base = SamplePoolScenes.buildJvmPoolScene(
+            width = w,
+            height = h,
+            tableBounds = bounds,
+            drawAimingLine = false,
+            drawCueStick = false,
+            balls = listOf(
+                SamplePoolScenes.JvmBallSpec(cueCenter, r, ColorMath.argb(246, 248, 250)),
+                SamplePoolScenes.JvmBallSpec(targetCenter, r, ColorMath.argb(215, 36, 40)),
+                SamplePoolScenes.JvmBallSpec(decoyCenter, r, ColorMath.argb(24, 148, 52))
+            )
+        )
+        val pixels = IntArray(w * h) { idx -> base.getPixel(idx % w, idx / w) }
+        drawSeg(
+            pixels,
+            w,
+            h,
+            Pt(cueCenter.x + r + 2f, cueCenter.y),
+            Pt(targetCenter.x - r, cueCenter.y),
+            ColorMath.argb(248, 248, 250)
+        )
+
+        val buf = ArrayPixelBuffer(w, h, pixels)
+        val table = tableDetector.detect(buf, smooth = false)
+        assertTrue(table.isValid)
+
+        val hitBall = localContactDetector.findContactAlongRay(
+            buffer = buf,
+            table = table,
+            rayOrigin = cueCenter,
+            rayDir = dir,
+            cueRadius = r,
+            suggestedEndPoint = Pt(targetCenter.x - r, cueCenter.y)
+        )
+        assertNotNull("Expected contacted target ball in impact zone", hitBall)
+        assertTrue(
+            "Expected center near (${targetCenter.x}, ${targetCenter.y}), got ${hitBall!!.center}",
+            hitBall.center.distanceTo(targetCenter) <= r * 0.85f
+        )
+    }
+
+    @Test
+    fun `C2 returns null when white aim ray shoots across open felt with no ball in path`() {
+        val w = 640
+        val h = 320
+        val bounds = RectBounds(90f, 52f, 550f, 272f)
+        val cueCenter = Pt(220f, 190f)
+        val decoyBall = Pt(420f, 110f)
+        val r = 11f
+        val rad = 18.0 * PI / 180.0
+        val dir = Pt(cos(rad).toFloat(), sin(rad).toFloat())
+
+        val base = SamplePoolScenes.buildJvmPoolScene(
+            width = w,
+            height = h,
+            tableBounds = bounds,
+            drawAimingLine = false,
+            drawCueStick = false,
+            balls = listOf(
+                SamplePoolScenes.JvmBallSpec(cueCenter, r, ColorMath.argb(246, 248, 250)),
+                SamplePoolScenes.JvmBallSpec(decoyBall, r, ColorMath.argb(215, 36, 40))
+            )
+        )
+        val pixels = IntArray(w * h) { idx -> base.getPixel(idx % w, idx / w) }
+        drawSeg(
+            pixels,
+            w,
+            h,
+            Pt(cueCenter.x + dir.x * (r + 2f), cueCenter.y + dir.y * (r + 2f)),
+            Pt(cueCenter.x + dir.x * 220f, cueCenter.y + dir.y * 220f),
+            ColorMath.argb(248, 248, 250)
+        )
+
+        val buf = ArrayPixelBuffer(w, h, pixels)
+        val table = tableDetector.detect(buf, smooth = false)
+        assertTrue(table.isValid)
+
+        val hitBall = localContactDetector.findContactAlongRay(
+            buffer = buf,
+            table = table,
+            rayOrigin = cueCenter,
+            rayDir = dir,
+            cueRadius = r,
+            suggestedEndPoint = Pt(cueCenter.x + dir.x * 220f, cueCenter.y + dir.y * 220f)
+        )
+        assertNull("Expected null when shooting toward open cushion bank without contacting any ball", hitBall)
+    }
+
+    @Test
+    fun `C3 detects contacted ball after single cushion bank reflection on kick shot`() {
+        val w = 640
+        val h = 320
+        val bounds = RectBounds(90f, 52f, 550f, 272f)
+        val cueCenter = Pt(180f, 170f)
+        val r = 11f
+        val dir = Pt(1f, -1f).normalized() // 45 deg up-right toward top cushion
+        // Bounce occurs near top rail y ~ bounds.top + 11 * 0.96 -> ~(287.4, 62.6), safely clear of center pocket (320, 52)
+        val targetCenter = Pt(365f, 140f)
+        val railBouncePt = Pt(287.4f, 62.6f)
+
+        val base = SamplePoolScenes.buildJvmPoolScene(
+            width = w,
+            height = h,
+            tableBounds = bounds,
+            drawAimingLine = false,
+            drawCueStick = false,
+            balls = listOf(
+                SamplePoolScenes.JvmBallSpec(cueCenter, r, ColorMath.argb(246, 248, 250)),
+                SamplePoolScenes.JvmBallSpec(targetCenter, r, ColorMath.argb(225, 140, 22))
+            )
+        )
+        val pixels = IntArray(w * h) { idx -> base.getPixel(idx % w, idx / w) }
+        drawSeg(
+            pixels,
+            w,
+            h,
+            cueCenter + dir * (r + 2f),
+            railBouncePt,
+            ColorMath.argb(248, 248, 250)
+        )
+
+        val buf = ArrayPixelBuffer(w, h, pixels)
+        val table = tableDetector.detect(buf, smooth = false)
+        assertTrue(table.isValid)
+
+        val hitBall = localContactDetector.findContactAlongRay(
+            buffer = buf,
+            table = table,
+            rayOrigin = cueCenter,
+            rayDir = dir,
+            cueRadius = r,
+            suggestedEndPoint = railBouncePt
+        )
+        assertNotNull("Expected contacted object ball found on post-bank reflection leg", hitBall)
+        assertTrue(
+            "Expected bank-hit ball near (${targetCenter.x}, ${targetCenter.y}), got ${hitBall!!.center}",
+            hitBall.center.distanceTo(targetCenter) <= r * 0.95f
+        )
+
+        val pockets = TablePocketMapper.pocketsFromTable(table)
+        val liveAim = DetectedAimLine(
+            cueOrigin = cueCenter,
+            cueRadius = r,
+            direction = dir,
+            angleDeg = 315f,
+            lineEndPoint = railBouncePt,
+            lineLengthPx = cueCenter.distanceTo(railBouncePt),
+            forwardScore = 0.9f,
+            stickScore = 0.8f,
+            confidence = 0.95f
+        )
+        val traj = TrajectoryCalculator().calculateTwoStage(table, pockets, liveAim, hitBall)
+        assertTrue("Expected trajectory contact after cushion bank", traj.localContactDetected)
+        val guide = traj.shotGuides.firstOrNull()
+        assertNotNull(guide)
+        assertTrue("Expected multi-segment incoming cue path including cushion bank", guide!!.cueImpactPath.size >= 3)
+    }
+
+    @Test
+    fun `C4 extracts thin white forward stub direction to lock exact post-impact cut trajectory`() {
+        val w = 640
+        val h = 320
+        val bounds = RectBounds(90f, 52f, 550f, 272f)
+        val cueCenter = Pt(180f, 160f)
+        val targetCenter = Pt(360f, 170f)
+        val r = 11f
+        val dir = Pt(1f, 0f)
+
+        val base = SamplePoolScenes.buildJvmPoolScene(
+            width = w,
+            height = h,
+            tableBounds = bounds,
+            drawAimingLine = false,
+            drawCueStick = false,
+            balls = listOf(
+                SamplePoolScenes.JvmBallSpec(cueCenter, r, ColorMath.argb(246, 248, 250)),
+                SamplePoolScenes.JvmBallSpec(targetCenter, r, ColorMath.argb(215, 36, 40))
+            )
+        )
+        val pixels = IntArray(w * h) { idx -> base.getPixel(idx % w, idx / w) }
+        drawSeg(
+            pixels,
+            w,
+            h,
+            Pt(cueCenter.x + r + 2f, cueCenter.y),
+            Pt(targetCenter.x - r, cueCenter.y),
+            ColorMath.argb(248, 248, 250)
+        )
+
+        // Draw crisp thin white post-contact stub exiting targetCenter at exact +24 deg
+        val stubRad = 24.0 * PI / 180.0
+        val stubDir = Pt(cos(stubRad).toFloat(), sin(stubRad).toFloat())
+        drawThinSeg(
+            pixels,
+            w,
+            h,
+            targetCenter + stubDir * (r + 1.5f),
+            targetCenter + stubDir * (r * 3.0f),
+            ColorMath.argb(250, 250, 252)
+        )
+
+        val buf = ArrayPixelBuffer(w, h, pixels)
+        val table = tableDetector.detect(buf, smooth = false)
+        assertTrue(table.isValid)
+
+        val hitBall = localContactDetector.findContactAlongRay(
+            buffer = buf,
+            table = table,
+            rayOrigin = cueCenter,
+            rayDir = dir,
+            cueRadius = r,
+            suggestedEndPoint = Pt(targetCenter.x - r, cueCenter.y)
+        )
+        assertNotNull(hitBall)
+        val obsDir = hitBall!!.observedObjectDirection
+        assertNotNull("Expected verified observedObjectDirection from game white stub", obsDir)
+
+        val obsDeg = (atan2(obsDir!!.y.toDouble(), obsDir.x.toDouble()) * 180.0 / PI).toFloat()
+        assertTrue("Expected stub direction close to 24 deg, got $obsDeg", abs(obsDeg - 24f) <= 2.5f)
+
+        val pockets = TablePocketMapper.pocketsFromTable(table)
+        val tipPt = Pt(targetCenter.x - r, cueCenter.y)
+        val liveAim = DetectedAimLine(
+            cueOrigin = cueCenter,
+            cueRadius = r,
+            direction = dir,
+            angleDeg = 0f,
+            lineEndPoint = tipPt,
+            lineLengthPx = cueCenter.distanceTo(tipPt),
+            forwardScore = 0.9f,
+            stickScore = 0.8f,
+            confidence = 0.95f
+        )
+        val traj = TrajectoryCalculator().calculateTwoStage(table, pockets, liveAim, hitBall)
+        val guide = traj.shotGuides.first()
+        val calcDeg = (atan2(guide.objectBallDirection.y.toDouble(), guide.objectBallDirection.x.toDouble()) * 180.0 / PI).toFloat()
+        assertTrue("Expected shot trajectory locked to stub ~24 deg, got $calcDeg", abs(calcDeg - 24f) <= 2.5f)
+    }
+
+    @Test
+    fun `C5 detects steep thin-cut target ball contact accurately without edge bias`() {
+        val w = 640
+        val h = 320
+        val bounds = RectBounds(90f, 52f, 550f, 272f)
+        val cueCenter = Pt(180f, 160f)
+        // Thin-cut: perp offset = 1.78 * r (within 2.0*r collision contact radius!)
+        val r = 11f
+        val targetCenter = Pt(340f, 160f + r * 1.78f)
+        val dir = Pt(1f, 0f)
+
+        val base = SamplePoolScenes.buildJvmPoolScene(
+            width = w,
+            height = h,
+            tableBounds = bounds,
+            drawAimingLine = false,
+            drawCueStick = false,
+            balls = listOf(
+                SamplePoolScenes.JvmBallSpec(cueCenter, r, ColorMath.argb(246, 248, 250)),
+                SamplePoolScenes.JvmBallSpec(targetCenter, r, ColorMath.argb(215, 36, 40))
+            )
+        )
+        val pixels = IntArray(w * h) { idx -> base.getPixel(idx % w, idx / w) }
+        drawSeg(
+            pixels, w, h,
+            Pt(cueCenter.x + r + 2f, cueCenter.y),
+            Pt(targetCenter.x - r * 0.5f, cueCenter.y),
+            ColorMath.argb(248, 248, 250)
+        )
+        val buf = ArrayPixelBuffer(w, h, pixels)
+        val table = tableDetector.detect(buf, smooth = false)
+        assertTrue(table.isValid)
+
+        val hitBall = localContactDetector.findContactAlongRay(
+            buffer = buf,
+            table = table,
+            rayOrigin = cueCenter,
+            rayDir = dir,
+            cueRadius = r
+        )
+        assertNotNull("Expected thin-cut target ball at 1.78R perp offset to be detected", hitBall)
+        assertTrue(
+            "Expected center accurate within 0.6R, got ${hitBall!!.center}",
+            hitBall.center.distanceTo(targetCenter) <= r * 0.65f
+        )
+    }
+
+    @Test
+    fun `C6 selects first object ball along ray when striped decoy ball sits directly behind it`() {
+        val w = 640
+        val h = 320
+        val bounds = RectBounds(90f, 52f, 550f, 272f)
+        val cueCenter = Pt(170f, 160f)
+        val r = 11f
+        val firstBallCenter = Pt(310f, 173f)
+        val behindDecoyCenter = Pt(352f, 160f)
+        val dir = Pt(1f, 0f)
+
+        val base = SamplePoolScenes.buildJvmPoolScene(
+            width = w,
+            height = h,
+            tableBounds = bounds,
+            drawAimingLine = false,
+            drawCueStick = false,
+            balls = listOf(
+                SamplePoolScenes.JvmBallSpec(cueCenter, r, ColorMath.argb(246, 248, 250)),
+                SamplePoolScenes.JvmBallSpec(firstBallCenter, r, ColorMath.argb(24, 152, 58)),
+                SamplePoolScenes.JvmBallSpec(behindDecoyCenter, r, ColorMath.argb(215, 36, 40), isStripe = true, hasNumberDisc = true)
+            )
+        )
+        val pixels = IntArray(w * h) { idx -> base.getPixel(idx % w, idx / w) }
+        drawSeg(
+            pixels, w, h,
+            Pt(cueCenter.x + r + 2f, cueCenter.y),
+            Pt(firstBallCenter.x - r * 1.4f, cueCenter.y),
+            ColorMath.argb(248, 248, 250)
+        )
+        val buf = ArrayPixelBuffer(w, h, pixels)
+        val table = tableDetector.detect(buf, smooth = false)
+        assertTrue(table.isValid)
+
+        val hitBall = localContactDetector.findContactAlongRay(
+            buffer = buf,
+            table = table,
+            rayOrigin = cueCenter,
+            rayDir = dir,
+            cueRadius = r
+        )
+        assertNotNull(hitBall)
+        assertTrue(
+            "Expected first ball at (${firstBallCenter.x}, ${firstBallCenter.y}), got ${hitBall!!.center}",
+            hitBall.center.distanceTo(firstBallCenter) <= r * 0.70f
+        )
+    }
+
+    @Test
+    fun `C7 centers striped yellow ball with white polar caps and locks dimmer white cut stub despite ghost ring`() {
+        val w = 1600
+        val h = 720
+        val bounds = TableCorners.PHONE_1600x720_PRESET.toBounds()
+        val cueCenter = Pt(1032f, 549f)
+        val r = 17f
+        val targetCenter = Pt(885f, 534f)
+        val dir = Pt(-1f, -0.017f).normalized() // ~181 deg
+
+        val base = SamplePoolScenes.buildJvmPoolScene(
+            width = w,
+            height = h,
+            tableBounds = bounds,
+            drawAimingLine = false,
+            drawCueStick = false,
+            balls = listOf(
+                SamplePoolScenes.JvmBallSpec(cueCenter, r, ColorMath.argb(246, 248, 250)),
+                SamplePoolScenes.JvmBallSpec(targetCenter, r, ColorMath.argb(242, 200, 24), isStripe = true, hasNumberDisc = true)
+            )
+        )
+        val px = IntArray(w * h) { idx -> base.getPixel(idx % w, idx / w) }
+
+        // Incoming white aim ray + hollow white ghost ring around impact zone
+        val hitT = TrajectoryCalculator().intersectRayWithSweptCircle(cueCenter, dir, targetCenter, r * 2f)!!
+        val ghostCenter = cueCenter + dir * hitT
+        drawSeg(px, w, h, cueCenter + dir * (r + 2f), ghostCenter, ColorMath.argb(248, 248, 250))
+        // Draw hollow ring around ghostCenter (partially overlapping edge near firstContact)
+        for (i in 0 until 72) {
+            val a = 2.0 * PI * i / 72
+            val gx = (ghostCenter.x + cos(a).toFloat() * r * 0.94f).roundToInt()
+            val gy = (ghostCenter.y + sin(a).toFloat() * r * 0.94f).roundToInt()
+            if (gx in 0 until w && gy in 0 until h) px[gy * w + gx] = ColorMath.argb(242, 245, 248)
+        }
+
+        // Draw slightly dimmer thin white post-contact stub exiting targetCenter at true line-of-centers angle (~204 deg)
+        val trueObjDir = (targetCenter - ghostCenter).normalized()
+        val trueObjDeg = (atan2(trueObjDir.y.toDouble(), trueObjDir.x.toDouble()) * 180.0 / PI).toFloat()
+        drawThinSeg(
+            px, w, h,
+            targetCenter + trueObjDir * (r + 2f),
+            targetCenter + trueObjDir * (r * 2.8f),
+            ColorMath.argb(185, 205, 210)
+        )
+
+        val buf = ArrayPixelBuffer(w, h, px)
+        val table = tableDetector.buildCalibratedTable(buf, TableCorners.PHONE_1600x720_PRESET)
+        assertTrue(table.isValid)
+
+        val hitBall = localContactDetector.findContactAlongRay(
+            buffer = buf,
+            table = table,
+            rayOrigin = cueCenter,
+            rayDir = dir,
+            cueRadius = r,
+            suggestedEndPoint = ghostCenter
+        )
+        assertNotNull("Expected striped yellow ball detected", hitBall)
+        assertTrue(
+            "Expected center accurate within 0.45R despite white polar caps & ghost ring, got ${hitBall!!.center}",
+            hitBall.center.distanceTo(targetCenter) <= r * 0.45f
+        )
+        val obs = hitBall.observedObjectDirection
+        assertNotNull("Expected dimmer post-contact stub direction locked", obs)
+        val obsDeg = (atan2(obs!!.y.toDouble(), obs.x.toDouble()) * 180.0 / PI).toFloat()
+        val diff = abs(obsDeg - trueObjDeg).let { minOf(it, 360f - it) }
+        assertTrue("Expected stub dir within 3.5 deg of $trueObjDeg deg, got $obsDeg", diff <= 3.5f)
+    }
+
+    private fun drawSeg(pixels: IntArray, w: Int, h: Int, p1: Pt, p2: Pt, color: Int) {
+        val steps = (p1.distanceTo(p2) * 2f).roundToInt().coerceAtLeast(1)
+        for (i in 0..steps) {
+            val t = i.toFloat() / steps
+            val x = (p1.x + (p2.x - p1.x) * t).roundToInt()
+            val y = (p1.y + (p2.y - p1.y) * t).roundToInt()
+            for (dy in -1..1) {
+                for (dx in -1..1) {
+                    val px = x + dx
+                    val py = y + dy
+                    if (px in 0 until w && py in 0 until h) {
+                        pixels[py * w + px] = color
+                    }
+                }
+            }
+        }
+    }
+
+    private fun drawThinSeg(pixels: IntArray, w: Int, h: Int, p1: Pt, p2: Pt, color: Int) {
+        val steps = (p1.distanceTo(p2) * 3f).roundToInt().coerceAtLeast(1)
+        for (i in 0..steps) {
+            val t = i.toFloat() / steps
+            val x = (p1.x + (p2.x - p1.x) * t).roundToInt()
+            val y = (p1.y + (p2.y - p1.y) * t).roundToInt()
+            if (x in 0 until w && y in 0 until h) {
+                pixels[y * w + x] = color
+            }
+        }
+    }
+}
