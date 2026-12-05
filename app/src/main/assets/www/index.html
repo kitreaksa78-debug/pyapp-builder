@@ -1,0 +1,1666 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="UTF-8">
+        <title>aim 8pallpool</title>
+        <link rel="icon" type="image/x-icon" href="./favicon.ico">
+        <link rel="stylesheet" type="text/css" media="screen" href="https://static-web-pool-production.pool.miniclippt.com/site/master_173/css/main-mc.css">
+        <link rel="stylesheet" type="text/css" media="screen" href="https://static-web-pool-production.pool.miniclippt.com/site/master_173/css/game-style.css">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+        <link rel="manifest" href="manifest.json">
+        <!-- Social Media Preview Tags -->
+        <meta property="og:type" content="website">
+        <meta property="og:title" content="aim 8pallpool">
+        <meta property="og:description" content="8 Ball Pool">
+        <meta property="og:url" content="https://0wwafa.github.io/8ball">
+        <meta property="og:image" content="https://0wwafa.github.io/8ball/logo512.png">
+        <!-- End of Social Media Tags -->
+        <script>
+/**
+ * aim 8pallpool — Clean Geometric Trajectory Robot Overlay
+ * Auto-detects table felt bounds, separates cue ball from thin white aiming line
+ * via interior-density filtering, detects line-to-ball contact (#aim-8ballpool-contact),
+ * and renders full geometric trajectories (White cue, Yellow ball 1, Red ball 2).
+ */
+(function () {
+    'use strict';
+
+    const STORAGE_KEY = 'aim_8pallpool_config_v3';
+    const LOGICAL_W = 900;
+    const LOGICAL_H = 600;
+
+    const DEFAULT_CONFIG = {
+        enabled: true,
+        maxBounces: 2,
+        ballRadius: 10,
+        table: {
+            left: 114,
+            top: 148,
+            right: 772,
+            bottom: 486
+        },
+        pillPos: { x: 720, y: 6 }
+    };
+
+    function loadConfig() {
+        try {
+            const raw = localStorage.getItem(STORAGE_KEY);
+            if (!raw) return JSON.parse(JSON.stringify(DEFAULT_CONFIG));
+            const parsed = JSON.parse(raw);
+            return {
+                enabled: parsed.enabled !== undefined ? parsed.enabled : DEFAULT_CONFIG.enabled,
+                maxBounces: parsed.maxBounces || DEFAULT_CONFIG.maxBounces,
+                ballRadius: parsed.ballRadius || DEFAULT_CONFIG.ballRadius,
+                table: Object.assign({}, DEFAULT_CONFIG.table, parsed.table || {}),
+                pillPos: Object.assign({}, DEFAULT_CONFIG.pillPos, parsed.pillPos || {})
+            };
+        } catch (e) {
+            return JSON.parse(JSON.stringify(DEFAULT_CONFIG));
+        }
+    }
+
+    function saveConfig(cfg) {
+        try {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(cfg));
+        } catch (e) {}
+    }
+
+    // Hook getContext early so WebGL canvas keeps its drawing buffer readable silently
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (type, attrs) {
+        if (this && this.id === 'engine' && (type === 'webgl' || type === 'webgl2' || type === 'experimental-webgl')) {
+            const nextAttrs = Object.assign({}, attrs || {}, { preserveDrawingBuffer: true });
+            return origGetContext.call(this, type, nextAttrs);
+        }
+        return origGetContext.call(this, type, attrs);
+    };
+
+    const config = loadConfig();
+    let overlayCanvas = null;
+    let overlayCtx = null;
+    let contactMarkerEl = null;
+    let statusDotEl = null;
+    let sampleCanvas = null;
+    let sampleCtx = null;
+    let engineCanvas = null;
+
+    let isAiming = false;
+    let lastPointer = null;
+    let activeCueBall = null;
+    let activeAimDir = null;
+    let cachedBalls = [];
+    let rafPending = false;
+    let lastSampleTime = 0;
+    let calibratingMode = false;
+    let manualCalibrated = false;
+    let calibStart = null;
+    let calibCurrent = null;
+
+    function clientToLogical(clientX, clientY) {
+        const wrapper = document.getElementById('game-wrapper');
+        if (!wrapper) return { x: clientX, y: clientY };
+        const rect = wrapper.getBoundingClientRect();
+        if (!rect.width || !rect.height) return { x: clientX, y: clientY };
+        return {
+            x: ((clientX - rect.left) / rect.width) * LOGICAL_W,
+            y: ((clientY - rect.top) / rect.height) * LOGICAL_H
+        };
+    }
+
+    function isInsideTable(x, y, margin = 0) {
+        const t = config.table;
+        return x >= t.left - margin && x <= t.right + margin && y >= t.top - margin && y <= t.bottom + margin;
+    }
+
+    function colorDistSq(r1, g1, b1, r2, g2, b2) {
+        const dr = r1 - r2;
+        const dg = g1 - g2;
+        const db = b1 - b2;
+        return dr * dr + dg * dg + db * db;
+    }
+
+    function isNearPocket(x, y) {
+        const t = config.table;
+        const midX = (t.left + t.right) / 2;
+        const pr = config.ballRadius * 2.0;
+        const pockets = [
+            [t.left, t.top],
+            [midX, t.top],
+            [t.right, t.top],
+            [t.left, t.bottom],
+            [midX, t.bottom],
+            [t.right, t.bottom]
+        ];
+        for (let i = 0; i < pockets.length; i++) {
+            const dx = x - pockets[i][0];
+            const dy = y - pockets[i][1];
+            if (dx * dx + dy * dy <= pr * pr) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Automatically detects the playable inner felt bounds from the center of the table
+     * unless the user manually calibrated custom bounds.
+     */
+    function autoDetectTableBounds(fullData, fr, fg, fb) {
+        if (manualCalibrated) return;
+        const midX = 443;
+        const midY = 317;
+        const feltThresh = 2200;
+
+        // Scan left/right along midY (avoiding center spot)
+        let left = DEFAULT_CONFIG.table.left;
+        let right = DEFAULT_CONFIG.table.right;
+        let top = DEFAULT_CONFIG.table.top;
+        let bottom = DEFAULT_CONFIG.table.bottom;
+
+        // Scan left from midX
+        let miss = 0;
+        for (let x = midX; x >= 60; x -= 2) {
+            const idx = (midY * LOGICAL_W + x) * 4;
+            if (colorDistSq(fullData[idx], fullData[idx + 1], fullData[idx + 2], fr, fg, fb) > feltThresh) {
+                miss++;
+                if (miss >= 5) { left = x + 10; break; }
+            } else {
+                miss = 0;
+            }
+        }
+        // Scan right from midX
+        miss = 0;
+        for (let x = midX; x <= 840; x += 2) {
+            const idx = (midY * LOGICAL_W + x) * 4;
+            if (colorDistSq(fullData[idx], fullData[idx + 1], fullData[idx + 2], fr, fg, fb) > feltThresh) {
+                miss++;
+                if (miss >= 5) { right = x - 10; break; }
+            } else {
+                miss = 0;
+            }
+        }
+        // Scan up from midY
+        miss = 0;
+        for (let y = midY; y >= 80; y -= 2) {
+            const idx = (y * LOGICAL_W + midX) * 4;
+            if (colorDistSq(fullData[idx], fullData[idx + 1], fullData[idx + 2], fr, fg, fb) > feltThresh) {
+                miss++;
+                if (miss >= 5) { top = y + 10; break; }
+            } else {
+                miss = 0;
+            }
+        }
+        // Scan down from midY
+        miss = 0;
+        for (let y = midY; y <= 550; y += 2) {
+            const idx = (y * LOGICAL_W + midX) * 4;
+            if (colorDistSq(fullData[idx], fullData[idx + 1], fullData[idx + 2], fr, fg, fb) > feltThresh) {
+                miss++;
+                if (miss >= 5) { bottom = y - 10; break; }
+            } else {
+                miss = 0;
+            }
+        }
+
+        const w = right - left;
+        const h = bottom - top;
+        if (w > 500 && w < 750 && h > 250 && h < 420) {
+            config.table = { left, top, right, bottom };
+        }
+    }
+
+    function analyzeTableFrame() {
+        if (!engineCanvas || !engineCanvas.width || !engineCanvas.height) return;
+
+        if (!sampleCanvas) {
+            sampleCanvas = document.createElement('canvas');
+            sampleCanvas.width = LOGICAL_W;
+            sampleCanvas.height = LOGICAL_H;
+            sampleCtx = sampleCanvas.getContext('2d', { willReadFrequently: true });
+        }
+
+        try {
+            sampleCtx.drawImage(engineCanvas, 0, 0, LOGICAL_W, LOGICAL_H);
+            const fullData = sampleCtx.getImageData(0, 0, LOGICAL_W, LOGICAL_H).data;
+
+            // 1. Estimate dominant felt color in central play zone
+            const rBins = new Int32Array(16);
+            const gBins = new Int32Array(16);
+            const bBins = new Int32Array(16);
+            const rSum = new Int32Array(16);
+            const gSum = new Int32Array(16);
+            const bSum = new Int32Array(16);
+
+            for (let py = 180; py < 450; py += 6) {
+                for (let px = 160; px < 720; px += 6) {
+                    const idx = (py * LOGICAL_W + px) * 4;
+                    const r = fullData[idx];
+                    const g = fullData[idx + 1];
+                    const b = fullData[idx + 2];
+                    const maxC = Math.max(r, g, b);
+                    const minC = Math.min(r, g, b);
+                    if (minC > 195 || maxC < 20) continue;
+                    const rb = r >> 4;
+                    const gb = g >> 4;
+                    const bb = b >> 4;
+                    rBins[rb]++; gBins[gb]++; bBins[bb]++;
+                    rSum[rb] += r; gSum[gb] += g; bSum[bb] += b;
+                }
+            }
+
+            let bestR = 0, bestG = 0, bestB = 0;
+            for (let i = 0; i < 16; i++) {
+                if (rBins[i] > rBins[bestR]) bestR = i;
+                if (gBins[i] > gBins[bestG]) bestG = i;
+                if (bBins[i] > bBins[bestB]) bestB = i;
+            }
+            const fr = rBins[bestR] ? Math.round(rSum[bestR] / rBins[bestR]) : 35;
+            const fg = gBins[bestG] ? Math.round(gSum[bestG] / gBins[bestG]) : 115;
+            const fb = bBins[bestB] ? Math.round(bSum[bestB] / bBins[bestB]) : 155;
+
+            autoDetectTableBounds(fullData, fr, fg, fb);
+
+            const t = config.table;
+            const x0 = Math.max(0, Math.floor(t.left));
+            const y0 = Math.max(0, Math.floor(t.top));
+            const x1 = Math.min(LOGICAL_W - 1, Math.ceil(t.right));
+            const y1 = Math.min(LOGICAL_H - 1, Math.ceil(t.bottom));
+            const w = x1 - x0;
+            const h = y1 - y0;
+            if (w <= 20 || h <= 20) return;
+
+            // 2. Collect white aiming-line pixels (2px step) & build dense-ball masks (3px step)
+            const whitePts = [];
+            const isWhiteAt = (lx, ly) => {
+                const idx = (ly * LOGICAL_W + lx) * 4;
+                const r = fullData[idx];
+                const g = fullData[idx + 1];
+                const b = fullData[idx + 2];
+                return r > 205 && g > 205 && b > 205 && (Math.max(r, g, b) - Math.min(r, g, b) < 38);
+            };
+
+            for (let ly = y0; ly < y1; ly += 2) {
+                for (let lx = x0; lx < x1; lx += 2) {
+                    if (isNearPocket(lx, ly)) continue;
+                    if (isWhiteAt(lx, ly)) {
+                        whitePts.push({ x: lx, y: ly });
+                    }
+                }
+            }
+
+            const gridStep = 3;
+            const gw = Math.ceil(w / gridStep);
+            const gh = Math.ceil(h / gridStep);
+            const whiteCoreMask = new Uint8Array(gw * gh); // Dense white core (cue ball only, excludes thin line!)
+            const objMask = new Uint8Array(gw * gh);       // Non-felt, non-white pixels (colored object balls)
+
+            for (let gy = 0; gy < gh; gy++) {
+                const ly = y0 + gy * gridStep;
+                for (let gx = 0; gx < gw; gx++) {
+                    const lx = x0 + gx * gridStep;
+                    if (isNearPocket(lx, ly)) continue;
+
+                    if (isWhiteAt(lx, ly)) {
+                        // Interior density check in a 5x5 neighborhood (±4px):
+                        // A cue ball interior is solidly white (>= 9 of 13 sampled points),
+                        // whereas a 2px aiming line is thin and fails this check!
+                        let whiteNeighbors = 0;
+                        for (let dy = -4; dy <= 4; dy += 2) {
+                            for (let dx = -4; dx <= 4; dx += 2) {
+                                const nx = lx + dx;
+                                const ny = ly + dy;
+                                if (nx >= x0 && nx < x1 && ny >= y0 && ny < y1 && isWhiteAt(nx, ny)) {
+                                    whiteNeighbors++;
+                                }
+                            }
+                        }
+                        if (whiteNeighbors >= 14) {
+                            whiteCoreMask[gy * gw + gx] = 1;
+                        }
+                    } else {
+                        const idx = (ly * LOGICAL_W + lx) * 4;
+                        if (colorDistSq(fullData[idx], fullData[idx + 1], fullData[idx + 2], fr, fg, fb) > 1100) {
+                            objMask[gy * gw + gx] = 1;
+                        }
+                    }
+                }
+            }
+
+            // 3. Cluster dense white cores to find the exact cue ball
+            function clusterMask(maskArr, minPts, maxPts, isWhiteCluster) {
+                const visited = new Uint8Array(gw * gh);
+                const found = [];
+                for (let gy = 0; gy < gh; gy++) {
+                    for (let gx = 0; gx < gw; gx++) {
+                        const startIdx = gy * gw + gx;
+                        if (!maskArr[startIdx] || visited[startIdx]) continue;
+
+                        const queue = [startIdx];
+                        visited[startIdx] = 1;
+                        let sumX = 0, sumY = 0, count = 0;
+                        let minGX = gx, maxGX = gx, minGY = gy, maxGY = gy;
+
+                        for (let head = 0; head < queue.length; head++) {
+                            const cur = queue[head];
+                            const cx = cur % gw;
+                            const cy = (cur - cx) / gw;
+                            sumX += x0 + cx * gridStep;
+                            sumY += y0 + cy * gridStep;
+                            count++;
+                            if (cx < minGX) minGX = cx;
+                            if (cx > maxGX) maxGX = cx;
+                            if (cy < minGY) minGY = cy;
+                            if (cy > maxGY) maxGY = cy;
+
+                            const nbs = [cur - 1, cur + 1, cur - gw, cur + gw];
+                            for (let k = 0; k < 4; k++) {
+                                const nb = nbs[k];
+                                if (nb >= 0 && nb < gw * gh && !visited[nb] && maskArr[nb]) {
+                                    const nbx = nb % gw;
+                                    if (Math.abs(nbx - cx) <= 1) {
+                                        visited[nb] = 1;
+                                        queue.push(nb);
+                                    }
+                                }
+                            }
+                        }
+
+                        const spanW = (maxGX - minGX + 1) * gridStep;
+                        const spanH = (maxGY - minGY + 1) * gridStep;
+                        const expectedD = config.ballRadius * 2;
+                        if (
+                            count >= minPts &&
+                            count <= maxPts &&
+                            spanW <= expectedD * 2.1 &&
+                            spanH <= expectedD * 2.1
+                        ) {
+                            found.push({
+                                x: sumX / count,
+                                y: sumY / count,
+                                isWhite: isWhiteCluster,
+                                score: count
+                            });
+                        }
+                    }
+                }
+                return found;
+            }
+
+            const cueCandidates = clusterMask(whiteCoreMask, 4, 80, true);
+            const objCandidates = clusterMask(objMask, 5, 110, false);
+
+            let bestCue = null;
+            for (let i = 0; i < cueCandidates.length; i++) {
+                if (!bestCue || cueCandidates[i].score > bestCue.score) {
+                    bestCue = cueCandidates[i];
+                }
+            }
+            if (bestCue) {
+                activeCueBall = { x: bestCue.x, y: bestCue.y };
+            }
+
+            cachedBalls = objCandidates;
+
+            // 4. Recognize the white aiming line from the cue ball
+            if (activeCueBall && whitePts.length > 8) {
+                const dir = detectWhiteLineDirection(activeCueBall, whitePts);
+                if (dir) {
+                    activeAimDir = dir;
+                }
+            }
+        } catch (err) {
+            // Silent fallback
+        }
+    }
+
+    function detectWhiteLineDirection(cueBall, whitePts) {
+        const minD = config.ballRadius * 1.6;
+        const maxD = 520;
+        const BINS = 360;
+        const votes = new Float32Array(BINS);
+
+        for (let i = 0; i < whitePts.length; i++) {
+            const dx = whitePts[i].x - cueBall.x;
+            const dy = whitePts[i].y - cueBall.y;
+            const d2 = dx * dx + dy * dy;
+            if (d2 < minD * minD || d2 > maxD * maxD) continue;
+            const d = Math.sqrt(d2);
+            let deg = Math.atan2(dy, dx) * (180 / Math.PI);
+            if (deg < 0) deg += 360;
+            const bin = Math.floor(deg) % BINS;
+            votes[bin] += 1 + Math.min(d / 160, 1.5);
+        }
+
+        let bestBin = -1;
+        let bestScore = 0;
+        for (let b = 0; b < BINS; b++) {
+            const score = votes[(b - 1 + BINS) % BINS] * 0.5 + votes[b] + votes[(b + 1) % BINS] * 0.5;
+            if (score > bestScore) {
+                bestScore = score;
+                bestBin = b;
+            }
+        }
+
+        if (bestBin === -1 || bestScore < 6) return null;
+
+        let sx = 0, sy = 0;
+        const bestRad = (bestBin * Math.PI) / 180;
+        const cosB = Math.cos(bestRad);
+        const sinB = Math.sin(bestRad);
+
+        for (let i = 0; i < whitePts.length; i++) {
+            const dx = whitePts[i].x - cueBall.x;
+            const dy = whitePts[i].y - cueBall.y;
+            const d2 = dx * dx + dy * dy;
+            if (d2 < minD * minD || d2 > maxD * maxD) continue;
+            const d = Math.sqrt(d2);
+            const ux = dx / d;
+            const uy = dy / d;
+            if (ux * cosB + uy * sinB > 0.992) {
+                sx += ux;
+                sy += uy;
+            }
+        }
+
+        const mag = Math.hypot(sx, sy);
+        if (mag < 1e-4) return null;
+        return { dx: sx / mag, dy: sy / mag };
+    }
+
+    function raycastBall(ox, oy, dx, dy, bx, by, R) {
+        const fx = ox - bx;
+        const fy = oy - by;
+        const sumR = 2 * R;
+        const b = 2 * (fx * dx + fy * dy);
+        const c = fx * fx + fy * fy - sumR * sumR;
+        const disc = b * b - 4 * c;
+        if (disc < 0) return null;
+        const t = (-b - Math.sqrt(disc)) / 2;
+        if (t <= 0.5) return null;
+        return t;
+    }
+
+    function raycastCushion(ox, oy, dx, dy, R) {
+        const t = config.table;
+        const minX = t.left + R;
+        const maxX = t.right - R;
+        const minY = t.top + R;
+        const maxY = t.bottom - R;
+
+        let bestT = Infinity;
+        let hitAxis = null;
+
+        if (dx > 1e-6) {
+            const tx = (maxX - ox) / dx;
+            if (tx > 0.1 && tx < bestT) { bestT = tx; hitAxis = 'x'; }
+        } else if (dx < -1e-6) {
+            const tx = (minX - ox) / dx;
+            if (tx > 0.1 && tx < bestT) { bestT = tx; hitAxis = 'x'; }
+        }
+
+        if (dy > 1e-6) {
+            const ty = (maxY - oy) / dy;
+            if (ty > 0.1 && ty < bestT) { bestT = ty; hitAxis = 'y'; }
+        } else if (dy < -1e-6) {
+            const ty = (minY - oy) / dy;
+            if (ty > 0.1 && ty < bestT) { bestT = ty; hitAxis = 'y'; }
+        }
+
+        if (!isFinite(bestT)) return null;
+        return { t: bestT, axis: hitAxis, x: ox + dx * bestT, y: oy + dy * bestT };
+    }
+
+    function traceGeometricPath(ox, oy, dx, dy, balls, ignoreSet, maxBounces) {
+        const R = config.ballRadius;
+        const segments = [];
+        let cx = ox, cy = oy, cdx = dx, cdy = dy;
+        let hitBall = null;
+
+        for (let step = 0; step <= maxBounces; step++) {
+            const cushion = raycastCushion(cx, cy, cdx, cdy, R);
+            let nearestT = cushion ? cushion.t : Infinity;
+            let nearestBallIdx = -1;
+
+            for (let i = 0; i < balls.length; i++) {
+                if (ignoreSet.has(i)) continue;
+                const t = raycastBall(cx, cy, cdx, cdy, balls[i].x, balls[i].y, R);
+                if (t !== null && t < nearestT) {
+                    nearestT = t;
+                    nearestBallIdx = i;
+                }
+            }
+
+            if (nearestBallIdx !== -1) {
+                const gx = cx + cdx * nearestT;
+                const gy = cy + cdy * nearestT;
+                segments.push({ x1: cx, y1: cy, x2: gx, y2: gy });
+                hitBall = {
+                    index: nearestBallIdx,
+                    ball: balls[nearestBallIdx],
+                    ghostX: gx,
+                    ghostY: gy,
+                    inDx: cdx,
+                    inDy: cdy
+                };
+                break;
+            }
+
+            if (cushion) {
+                segments.push({ x1: cx, y1: cy, x2: cushion.x, y2: cushion.y });
+                cx = cushion.x;
+                cy = cushion.y;
+                if (cushion.axis === 'x') cdx = -cdx;
+                else cdy = -cdy;
+            } else {
+                break;
+            }
+        }
+
+        return { segments, hitBall };
+    }
+
+    function drawPathSegments(ctx, segments, color, width, dashed = false) {
+        if (!segments.length) return;
+        ctx.save();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = width;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.75)';
+        ctx.shadowBlur = 2;
+        if (dashed) ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        for (let i = 0; i < segments.length; i++) {
+            ctx.moveTo(segments[i].x1, segments[i].y1);
+            ctx.lineTo(segments[i].x2, segments[i].y2);
+        }
+        ctx.stroke();
+        ctx.restore();
+    }
+
+    function setContactState(hasContact) {
+        if (contactMarkerEl) {
+            contactMarkerEl.setAttribute('data-contact', hasContact ? '1' : '0');
+        }
+        if (statusDotEl) {
+            if (!config.enabled) {
+                statusDotEl.style.background = '#757575';
+            } else if (hasContact) {
+                statusDotEl.style.background = '#FFD600'; // Yellow glow when white line touches a ball
+            } else {
+                statusDotEl.style.background = '#00E676';
+            }
+        }
+    }
+
+    function renderOverlay() {
+        rafPending = false;
+        if (!overlayCtx || !overlayCanvas) return;
+
+        overlayCtx.clearRect(0, 0, LOGICAL_W, LOGICAL_H);
+
+        if (calibratingMode && calibStart && calibCurrent) {
+            const x = Math.min(calibStart.x, calibCurrent.x);
+            const y = Math.min(calibStart.y, calibCurrent.y);
+            const w = Math.abs(calibCurrent.x - calibStart.x);
+            const h = Math.abs(calibCurrent.y - calibStart.y);
+            overlayCtx.save();
+            overlayCtx.strokeStyle = '#00E5FF';
+            overlayCtx.lineWidth = 1.5;
+            overlayCtx.setLineDash([5, 4]);
+            overlayCtx.strokeRect(x, y, w, h);
+            overlayCtx.restore();
+            return;
+        }
+
+        if (!config.enabled) {
+            setContactState(false);
+            return;
+        }
+
+        let cue = activeCueBall;
+        let dir = activeAimDir;
+
+        if (!dir && cue && lastPointer && isAiming) {
+            const dx = lastPointer.x - cue.x;
+            const dy = lastPointer.y - cue.y;
+            const mag = Math.hypot(dx, dy);
+            if (mag > 4) dir = { dx: dx / mag, dy: dy / mag };
+        }
+
+        if (!cue || !dir) {
+            setContactState(false);
+            return;
+        }
+
+        const R = config.ballRadius;
+        const balls = cachedBalls;
+        const ignore = new Set();
+
+        for (let i = 0; i < balls.length; i++) {
+            if (Math.hypot(balls[i].x - cue.x, balls[i].y - cue.y) < R * 1.15) {
+                ignore.add(i);
+            }
+        }
+
+        // 1. Cue ball full geometric path (White)
+        const cueTrace = traceGeometricPath(cue.x, cue.y, dir.dx, dir.dy, balls, ignore, config.maxBounces);
+        drawPathSegments(overlayCtx, cueTrace.segments, '#FFFFFF', 1.6, false);
+
+        if (cueTrace.hitBall) {
+            setContactState(true);
+            const hit1 = cueTrace.hitBall;
+            const nx = hit1.ball.x - hit1.ghostX;
+            const ny = hit1.ball.y - hit1.ghostY;
+            const nMag = Math.hypot(nx, ny) || 1;
+            const ux = nx / nMag;
+            const uy = ny / nMag;
+
+            // Ghost ball & contact point
+            overlayCtx.save();
+            overlayCtx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+            overlayCtx.lineWidth = 1.3;
+            overlayCtx.beginPath();
+            overlayCtx.arc(hit1.ghostX, hit1.ghostY, R, 0, Math.PI * 2);
+            overlayCtx.stroke();
+
+            overlayCtx.fillStyle = '#00E5FF';
+            overlayCtx.beginPath();
+            overlayCtx.arc(hit1.ghostX + ux * R, hit1.ghostY + uy * R, 2.3, 0, Math.PI * 2);
+            overlayCtx.fill();
+            overlayCtx.restore();
+
+            // Cue ball post-impact 90-degree tangent deflection (thin dashed white)
+            const dot = hit1.inDx * ux + hit1.inDy * uy;
+            let tx = hit1.inDx - dot * ux;
+            let ty = hit1.inDy - dot * uy;
+            const tMag = Math.hypot(tx, ty);
+            if (tMag > 0.05) {
+                tx /= tMag;
+                ty /= tMag;
+                const tangentTrace = traceGeometricPath(hit1.ghostX, hit1.ghostY, tx, ty, balls, ignore, 0);
+                drawPathSegments(overlayCtx, tangentTrace.segments, 'rgba(255, 255, 255, 0.65)', 1.2, true);
+            }
+
+            // 2. 1st Object Ball full geometric path (Yellow)
+            ignore.add(hit1.index);
+            const ball1Trace = traceGeometricPath(hit1.ball.x, hit1.ball.y, ux, uy, balls, ignore, 1);
+            drawPathSegments(overlayCtx, ball1Trace.segments, '#FFD600', 1.7, false);
+
+            // 3. 2nd Combo Ball full geometric path (Red)
+            if (ball1Trace.hitBall) {
+                const hit2 = ball1Trace.hitBall;
+                const n2x = hit2.ball.x - hit2.ghostX;
+                const n2y = hit2.ball.y - hit2.ghostY;
+                const n2Mag = Math.hypot(n2x, n2y) || 1;
+                const u2x = n2x / n2Mag;
+                const u2y = n2y / n2Mag;
+
+                overlayCtx.save();
+                overlayCtx.strokeStyle = 'rgba(255, 214, 0, 0.85)';
+                overlayCtx.lineWidth = 1.2;
+                overlayCtx.beginPath();
+                overlayCtx.arc(hit2.ghostX, hit2.ghostY, R, 0, Math.PI * 2);
+                overlayCtx.stroke();
+                overlayCtx.restore();
+
+                ignore.add(hit2.index);
+                const ball2Trace = traceGeometricPath(hit2.ball.x, hit2.ball.y, u2x, u2y, balls, ignore, 1);
+                drawPathSegments(overlayCtx, ball2Trace.segments, '#FF3B30', 1.7, false);
+            }
+        } else {
+            setContactState(false);
+        }
+    }
+
+    function scheduleUpdate(forceSample = false) {
+        const now = performance.now();
+        if (config.enabled && !calibratingMode && (forceSample || now - lastSampleTime > 40)) {
+            lastSampleTime = now;
+            analyzeTableFrame();
+        }
+        if (!rafPending) {
+            rafPending = true;
+            requestAnimationFrame(renderOverlay);
+        }
+    }
+
+    function setupUI() {
+        const wrapper = document.getElementById('game-wrapper');
+        if (!wrapper) return;
+
+        overlayCanvas = document.createElement('canvas');
+        overlayCanvas.id = 'aim-8ballpool-overlay';
+        overlayCanvas.width = LOGICAL_W;
+        overlayCanvas.height = LOGICAL_H;
+        overlayCanvas.style.cssText = 'position:absolute;top:0;left:0;width:900px;height:600px;pointer-events:none;z-index:5000;';
+        wrapper.appendChild(overlayCanvas);
+        overlayCtx = overlayCanvas.getContext('2d');
+
+        // Dedicated ID node tracking white-line-to-ball contact state
+        contactMarkerEl = document.createElement('div');
+        contactMarkerEl.id = 'aim-8ballpool-contact';
+        contactMarkerEl.setAttribute('data-contact', '0');
+        contactMarkerEl.style.display = 'none';
+        wrapper.appendChild(contactMarkerEl);
+
+        engineCanvas = document.getElementById('engine');
+
+        const pill = document.createElement('div');
+        pill.id = 'aim-robot-pill';
+        pill.style.cssText = [
+            'position:absolute',
+            `left:${config.pillPos.x}px`,
+            `top:${config.pillPos.y}px`,
+            'z-index:10001',
+            'display:flex',
+            'align-items:center',
+            'gap:6px',
+            'padding:4px 9px',
+            'border-radius:999px',
+            'background:rgba(15,18,24,0.82)',
+            'border:1px solid rgba(255,255,255,0.2)',
+            'color:#fff',
+            'font-family:system-ui,-apple-system,sans-serif',
+            'font-size:11px',
+            'font-weight:600',
+            'cursor:pointer',
+            'user-select:none',
+            'backdrop-filter:blur(6px)',
+            'box-shadow:0 2px 8px rgba(0,0,0,0.4)'
+        ].join(';');
+
+        statusDotEl = document.createElement('span');
+        statusDotEl.id = 'aim-8ballpool-status-dot';
+        statusDotEl.style.cssText = `width:7px;height:7px;border-radius:50%;background:${config.enabled ? '#00E676' : '#757575'};display:inline-block;transition:background 0.12s;`;
+
+        const label = document.createElement('span');
+        label.textContent = 'aim 8pallpool';
+
+        const bounceBtn = document.createElement('button');
+        bounceBtn.title = 'Cushion Bounces';
+        bounceBtn.textContent = `${config.maxBounces}B`;
+        bounceBtn.style.cssText = 'background:rgba(255,255,255,0.14);border:none;color:#FFD600;border-radius:6px;padding:1px 5px;font-size:10px;cursor:pointer;';
+
+        const calibBtn = document.createElement('button');
+        calibBtn.title = 'Calibrate Table Area';
+        calibBtn.textContent = '⊞';
+        calibBtn.style.cssText = 'background:rgba(255,255,255,0.14);border:none;color:#00E5FF;border-radius:6px;padding:1px 5px;font-size:10px;cursor:pointer;';
+
+        pill.appendChild(statusDotEl);
+        pill.appendChild(label);
+        pill.appendChild(bounceBtn);
+        pill.appendChild(calibBtn);
+        wrapper.appendChild(pill);
+
+        label.addEventListener('click', (e) => {
+            e.stopPropagation();
+            config.enabled = !config.enabled;
+            statusDotEl.style.background = config.enabled ? '#00E676' : '#757575';
+            saveConfig(config);
+            scheduleUpdate(true);
+        });
+        statusDotEl.addEventListener('click', (e) => {
+            e.stopPropagation();
+            label.click();
+        });
+
+        bounceBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            config.maxBounces = (config.maxBounces % 3) + 1;
+            bounceBtn.textContent = `${config.maxBounces}B`;
+            saveConfig(config);
+            scheduleUpdate(false);
+        });
+
+        calibBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            calibratingMode = !calibratingMode;
+            calibBtn.style.background = calibratingMode ? '#00E5FF' : 'rgba(255,255,255,0.14)';
+            calibBtn.style.color = calibratingMode ? '#000' : '#00E5FF';
+            overlayCanvas.style.pointerEvents = calibratingMode ? 'auto' : 'none';
+            calibStart = null;
+            calibCurrent = null;
+            scheduleUpdate(false);
+        });
+
+        overlayCanvas.addEventListener('pointerdown', (e) => {
+            if (!calibratingMode) return;
+            e.stopPropagation();
+            calibStart = clientToLogical(e.clientX, e.clientY);
+            calibCurrent = calibStart;
+            scheduleUpdate(false);
+        });
+        overlayCanvas.addEventListener('pointermove', (e) => {
+            if (!calibratingMode || !calibStart) return;
+            e.stopPropagation();
+            calibCurrent = clientToLogical(e.clientX, e.clientY);
+            scheduleUpdate(false);
+        });
+        overlayCanvas.addEventListener('pointerup', (e) => {
+            if (!calibratingMode || !calibStart) return;
+            e.stopPropagation();
+            calibCurrent = clientToLogical(e.clientX, e.clientY);
+            const left = Math.min(calibStart.x, calibCurrent.x);
+            const right = Math.max(calibStart.x, calibCurrent.x);
+            const top = Math.min(calibStart.y, calibCurrent.y);
+            const bottom = Math.max(calibStart.y, calibCurrent.y);
+            if (right - left > 120 && bottom - top > 60) {
+                manualCalibrated = true;
+                config.table = { left, top, right, bottom };
+                saveConfig(config);
+            }
+            calibratingMode = false;
+            calibStart = null;
+            calibCurrent = null;
+            calibBtn.style.background = 'rgba(255,255,255,0.14)';
+            calibBtn.style.color = '#00E5FF';
+            overlayCanvas.style.pointerEvents = 'none';
+            scheduleUpdate(true);
+        });
+
+        setInterval(() => {
+            if (config.enabled && !calibratingMode && engineCanvas && engineCanvas.width > 0) {
+                scheduleUpdate(true);
+            }
+        }, 120);
+    }
+
+    function onMove(clientX, clientY) {
+        if (calibratingMode) return;
+        const pt = clientToLogical(clientX, clientY);
+        lastPointer = pt;
+        if (isInsideTable(pt.x, pt.y, 60)) {
+            isAiming = true;
+            scheduleUpdate(false);
+        }
+    }
+
+    function onStart(clientX, clientY) {
+        if (calibratingMode) return;
+        const pt = clientToLogical(clientX, clientY);
+        lastPointer = pt;
+        if (isInsideTable(pt.x, pt.y, 60)) {
+            isAiming = true;
+            scheduleUpdate(true);
+        }
+    }
+
+    window.addEventListener('pointermove', (e) => onMove(e.clientX, e.clientY), { passive: true });
+    window.addEventListener('pointerdown', (e) => onStart(e.clientX, e.clientY), { passive: true });
+    window.addEventListener('mousemove', (e) => onMove(e.clientX, e.clientY), { passive: true });
+    window.addEventListener('mousedown', (e) => onStart(e.clientX, e.clientY), { passive: true });
+    window.addEventListener('touchstart', (e) => {
+        if (e.touches && e.touches[0]) onStart(e.touches[0].clientX, e.touches[0].clientY);
+    }, { passive: true });
+    window.addEventListener('touchmove', (e) => {
+        if (e.touches && e.touches[0]) onMove(e.touches[0].clientX, e.touches[0].clientY);
+    }, { passive: true });
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', setupUI);
+    } else {
+        setupUI();
+    }
+})();
+
+</script>
+        <script src="https://static-web-pool-production.pool.miniclippt.com/site/master_173/js/require.js"></script>
+        <style>
+            * {
+                box-sizing: border-box;
+                /* Makes layout math more intuitive */
+            }
+
+            html, body {
+                margin: 0;
+                padding: 0;
+                width: 100%;
+                height: 100%;
+                overflow: hidden;
+                background-color: black;
+            }
+
+            /* NEW: This is the div that is as big as the full viewport */
+            #main-container {
+                width: 100vw;
+                height: 100vh;
+                position: relative;
+                /* Needed for child positioning */
+                overflow: hidden;
+            }
+
+            /* This wrapper holds the 900x600 content and gets scaled by the script */
+            #game-wrapper {
+                width: 900px;
+                height: 600px;
+                position: absolute;
+                top: 0;
+                left: 0;
+                transform-origin: top left;
+                background-color: black;
+            }
+
+            #click-catcher {
+                position: fixed;
+                top: 0;
+                left: 0;
+                width: 100vw;
+                height: 100vh;
+                background-color: rgba(0, 0, 0, 0);
+                z-index: 9999;
+            }
+
+            #token-requester-overlay {
+                display: none;
+                position: fixed;
+                top: -1%;
+                left: -5%;
+                width: 100vw;
+                height: 100vh;
+                background-color: rgba(0, 0, 0, 0.8);
+                z-index: 10000;
+                justify-content: center;
+                align-items: center;
+                color: white;
+                font-family: Arial, sans-serif;
+                transform-origin: top left;
+            }
+
+            #token-requester-modal {
+                background-color: #1a1a1a;
+                padding: 25px;
+                border-radius: 10px;
+                border: 1px solid #444;
+                width: 50%;
+                max-width: 600px;
+                box-shadow: 0 5px 15px rgba(0, 0, 0, 0.5);
+                text-align: left;
+                transform: scale(0.7);
+            }
+
+            #token-requester-modal h2 {
+                margin-top: 0;
+                text-align: center;
+                color: white;
+            }
+
+            #token-requester-modal p, #token-requester-modal li {
+                color: white;
+            }
+
+            #token-requester-modal a {
+                color: #4ac;
+            }
+
+            #token-requester-modal ol {
+                padding-left: 20px;
+            }
+
+            #token-requester-modal pre {
+                background-color: #000;
+                border: 1px solid #333;
+                padding: 10px;
+                border-radius: 5px;
+                white-space: pre-wrap;
+                word-wrap: break-word;
+                font-size: 12px;
+                color: white;
+            }
+
+            #token-requester-modal code {
+                color: white;
+                background-color: #000;
+            }
+
+            #token-requester-modal input {
+                width: 100%;
+                padding: 10px;
+                margin: 20px 0;
+                box-sizing: border-box;
+                background-color: #333;
+                border: 1px solid #555;
+                color: white;
+                border-radius: 5px;
+            }
+
+            #token-requester-modal .button-container {
+                display: flex;
+                justify-content: space-between;
+            }
+
+            #token-requester-modal button {
+                width: 48%;
+                padding: 12px;
+                border: none;
+                border-radius: 5px;
+                cursor: pointer;
+                font-weight: bold;
+                background-color: #555;
+                color: white;
+            }
+
+            #token-requester-modal #submit-token-btn {
+                background-color: #2a8a2a;
+            }
+
+            #loadingBox {
+                top: 40% !important;
+                transform: scale(2) !Important;
+            }
+
+            #loading {
+                display: flex;
+                position: absolute;
+                inset: 0;
+                align-items: center;
+                justify-content: center;
+                flex-direction: column;
+                color: #cfd8dc;
+                font-family: system-ui, -apple-system, sans-serif;
+                font-size: 14px;
+                z-index: 100;
+                pointer-events: none;
+            }
+        </style>
+        <script async src="https://www.googletagmanager.com/gtag/js?id=G-9E8VQK1R87"></script>
+        <script>
+            window.dataLayer = window.dataLayer || [];
+
+            function gtag() {
+                dataLayer.push(arguments);
+            }
+            gtag('js', new Date());
+
+            gtag('config', 'G-9E8VQK1R87');
+        </script>
+    </head>
+    <body>
+        <div id="main-container">
+            <div id="game-wrapper">
+                <div id="click-catcher"></div>
+                <div id="container">
+                    <div id="canvas-container">
+                        <canvas class="engine" id="engine" oncontextmenu="event.preventDefault()"></canvas>
+                    </div>
+                    <div id="loading">
+                        <div id="loadingBox"></div>
+                        <div id="loading-status" style="margin-top:48px;opacity:0.85;">Loading aim 8pallpool...</div>
+                    </div>
+                </div>
+                <div id="token-requester-overlay">
+                    <div id="token-requester-modal">
+                        <h2>Enter Access Token</h2>
+                        <br>
+                        <p>To get your access token, follow these steps:</p>
+                        <ol>
+                            <li>Associate a Facebook account with your 8 Ball Pool account.</li>
+                            <li>
+                                Log in to <a href="https://www.miniclip.com/user/en/login/" target="_blank" rel="noopener">8ballpool.com</a>
+                                with your Facebook account.
+                            </li>
+                            <li>Open the browser's developer console (usually with the F12 key).</li>
+                            <li>Paste the following code into the console and press Enter to get the token:</li>
+                        </ol>
+                        <pre>
+                            <code>await fetch("https://8ballpool.com/api/v2/user", {
+          headers: {
+            authorization: localStorage.shopAccessToken,
+          },
+          referrer: "https://8ballpool.com/game",
+          body: null,
+          method: "GET",
+          mode: "cors",
+          credentials: "include"
+        }).then(response => response.json()).then(data => data.game_token);</code>
+                        </pre>
+                        <input type="text" id="token-input" placeholder="Paste your access token here">
+                        <div class="button-container">
+                            <button id="submit-token-btn">Submit Token</button>
+                            <button id="guest-mode-btn">Play as Guest</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <script type="text/javascript">
+            window.addEventListener("keydown", function(e) {
+                // Disables browser default behaviours for space and arrow keys.
+                if ([32, 37, 38, 39, 40].indexOf(e.keyCode) > -1 && e.target == document.body) {
+                    e.preventDefault();
+                }
+            });
+
+            function initializeGame(config) {
+                // Initializes the game with a given configuration using requirejs.
+                const statusEl = document.getElementById('loading-status');
+                if (typeof requirejs === 'undefined') {
+                    if (statusEl) statusEl.textContent = 'Network/CDN blocked: Please open via HTTPS or enable internet.';
+                    return;
+                }
+                requirejs(['game'], function(Application) {
+                    Application.init(config);
+                }, function(err) {
+                    if (statusEl) statusEl.textContent = 'Game load failed. Please host via HTTPS (GitHub Pages / localhost).';
+                    console.error('RequireJS load error:', err);
+                });
+                setTimeout(() => {
+                    const ld = document.querySelector("#loading");
+                    if (ld && document.querySelector("#canvas-container").style.display === 'none') {
+                        ld.style.display = 'flex';
+                    }
+                }, 1500);
+                // Safety fallback: reveal canvas if engine starts drawing even without console log match
+                setTimeout(() => {
+                    const cc = document.querySelector("#canvas-container");
+                    const ld = document.querySelector("#loading");
+                    if (cc && cc.style.display === 'none') {
+                        cc.style.display = 'block';
+                    }
+                    if (ld) ld.style.display = 'none';
+                }, 12000);
+            }
+
+            function setupStandardGame(token) {
+                // Sets up and initializes the standard, logged-in version of the game.
+                requirejs.config({
+                    baseUrl: "https://static-web-pool-production.pool.miniclippt.com/site/master_173/js",
+                    config: {
+                        'settings': {
+                            'img_root': "https://static-web-pool-production.pool.miniclippt.com/site/master_173/img",
+                            'css_root': "https://static-web-pool-production.pool.miniclippt.com/site/master_173/css",
+                            'js_root': "https://static-web-pool-production.pool.miniclippt.com/site/master_173/js"
+                        }
+                    },
+                    waitSeconds: 60,
+                    shim: {
+                        'miniclip': {
+                            exports: 'MC'
+                        }
+                    },
+                    paths: {
+                        jquery: 'https://ajax.googleapis.com/ajax/libs/jquery/3.5.1/jquery.min',
+                        miniclip: "https://static-web-pool-production.pool.miniclippt.com/site/master_173/js/mc-sdk"
+                    },
+                    packages: [{
+                        name: 'game',
+                        location: "https://static-web-pool-production.pool.miniclippt.com/game/4.4.3_8602f/js",
+                        main: 'application'
+                    }]
+                });
+                const config = {
+                    'environment': "production",
+                    'platform': 'miniclip',
+                    'app_id': 17,
+                    'base_url': "https://static-web-pool-production.pool.miniclippt.com/game",
+                    'config_base_url': "https://v34-web-live-config.pool.miniclippt.com",
+                    'client_version': "4.4.3_8602f",
+                    'access_token': token,
+                    'emmett': 1,
+                    'config_id_game': 0,
+                    'config_id_promo': 0,
+                    'syndicated': true,
+                    'payment_endpoint': "https://prod-8ballpool-emscripten-site-service.pool.miniclippt.com"
+                };
+                initializeGame(config);
+            }
+
+            function setupGuestGame() {
+                // Sets up and initializes the guest version of the game.
+                requirejs.config({
+                    baseUrl: "https://static-web-pool-production.pool.miniclippt.com/site/master_173/js",
+                    config: {
+                        'settings': {
+                            'img_root': "https://static-web-pool-production.pool.miniclippt.com/site/master_173/img",
+                            'css_root': "https://static-web-pool-production.pool.miniclippt.com/site/master_173/css",
+                            'js_root': "https://static-web-pool-production.pool.miniclippt.com/site/master_173/js"
+                        }
+                    },
+                    waitSeconds: 60,
+                    shim: {
+                        'miniclip': {
+                            exports: 'MC'
+                        }
+                    },
+                    paths: {
+                        jquery: 'https://ajax.googleapis.com/ajax/libs/jquery/3.5.1/jquery.min',
+                        miniclip: "https://static-web-pool-production.pool.miniclippt.com/site/master_173/js/mc-sdk"
+                    },
+                    packages: [{
+                        name: 'game',
+                        location: "https://static-web-pool-production.pool.miniclippt.com/game/wasm_guest_1.0.0_73372/js",
+                        main: 'application'
+                    }]
+                });
+                const guestConfig = {
+                    'environment': "production",
+                    'platform': 'miniclip',
+                    'app_id': 17,
+                    'base_url': "https://static-web-pool-production.pool.miniclippt.com/game",
+                    'config_base_url': "https://v34-web-live-config.pool.miniclippt.com",
+                    'client_version': "wasm_guest_1.0.0_73372",
+                    'access_token': false,
+                    'config_id_game': 0,
+                    'config_id_promo': 0,
+                    'syndicated': false,
+                    'payment_endpoint': "https://prod-8ballpool-emscripten-site-service.pool.miniclippt.com"
+                };
+                initializeGame(guestConfig);
+            }
+
+            function showTokenRequester() {
+                // Displays the HTML modal for token input.
+                const overlay = document.getElementById('token-requester-overlay');
+                if (overlay) {
+                    overlay.style.display = 'flex';
+                }
+            }
+
+            function hideTokenRequester() {
+                // Hides the HTML modal for token input.
+                const overlay = document.getElementById('token-requester-overlay');
+                if (overlay) {
+                    overlay.style.display = 'none';
+                }
+            }
+
+            function initializeAppLogic() {
+                // Handles the logic for checking for an access token and initializing the game.
+                const storedToken = localStorage.getItem('access_token');
+                if (storedToken) {
+                    setupStandardGame(storedToken);
+                } else if (localStorage.getItem('login') === '1') {
+                    showTokenRequester();
+                } else {
+                    setupGuestGame();
+                }
+            }
+
+            function scaleBody() {
+                // Scales the game wrapper to fit the viewport.
+                const bodyWidth = 900
+                  , bodyHeight = 600
+                  , aspectRatio = bodyWidth / bodyHeight;
+                const viewportWidth = window.innerWidth
+                  , viewportHeight = window.innerHeight
+                  , viewportAspectRatio = viewportWidth / viewportHeight;
+                let scale, offsetX = 0, offsetY = 0;
+                if (viewportAspectRatio > aspectRatio) {
+                    scale = viewportHeight / bodyHeight;
+                    offsetX = (viewportWidth - (bodyWidth * scale)) / 2;
+                } else {
+                    scale = viewportWidth / bodyWidth;
+                    offsetY = (viewportHeight - (bodyHeight * scale)) / 2;
+                }
+                // MODIFIED: This now targets the #game-wrapper div to scale and center it.
+                document.getElementById('game-wrapper').style.transform = `translate(${offsetX}px, ${offsetY}px) scale(${scale})`;
+
+                // This part for the modal remains the same, as it needs a counter-transform.
+                const modalOverlay = document.getElementById('token-requester-overlay');
+                if (modalOverlay) {
+                    modalOverlay.style.transform = `translate(${-offsetX}px, ${-offsetY}px) scale(${1 / scale})`;
+                }
+            }
+
+            function handleFirstInteraction(event) {
+                // Handles the first user click to trigger fullscreen and pass the click to the game.
+                const overlay = document.getElementById('click-catcher');
+                const elem = document.documentElement;
+
+                const propagateClick = () => {
+                    const canvas = document.getElementById('engine');
+                    if (canvas) {
+                        const newClickEvent = new MouseEvent('click',{
+                            bubbles: true,
+                            cancelable: true,
+                            view: window,
+                            clientX: event.clientX,
+                            clientY: event.clientY,
+                            screenX: event.screenX,
+                            screenY: event.screenY,
+                            button: event.button,
+                            buttons: event.buttons,
+                            relatedTarget: event.relatedTarget
+                        });
+                        setTimeout( () => canvas.dispatchEvent(newClickEvent), 500);
+                    }
+                    if (overlay && overlay.parentNode) {
+                        overlay.parentNode.removeChild(overlay);
+                    }
+                }
+                ;
+
+                const onFullscreenChange = () => {
+                    if (document.fullscreenElement || document.webkitFullscreenElement || document.mozFullScreenElement || document.msFullscreenElement) {
+                        propagateClick();
+                    }
+                }
+                ;
+
+                document.addEventListener('fullscreenchange', onFullscreenChange, {
+                    once: true
+                });
+                document.addEventListener('webkitfullscreenchange', onFullscreenChange, {
+                    once: true
+                });
+                document.addEventListener('mozfullscreenchange', onFullscreenChange, {
+                    once: true
+                });
+                document.addEventListener('MSFullscreenChange', onFullscreenChange, {
+                    once: true
+                });
+
+                if (screen.orientation && screen.orientation.lock) {
+                    screen.orientation.lock('landscape').catch(err => {}
+                    );
+                }
+
+                setTimeout(propagateClick, 350);
+                if (elem.requestFullscreen) {
+                    elem.requestFullscreen().catch(err => {
+                        propagateClick();
+                    }
+                    );
+                } else if (elem.webkitRequestFullscreen) {
+                    elem.webkitRequestFullscreen();
+                } else if (elem.mozRequestFullScreen) {
+                    elem.mozRequestFullScreen();
+                } else if (elem.msRequestFullscreen) {
+                    elem.msRequestFullscreen();
+                } else {
+                    propagateClick();
+                }
+            }
+
+            function registerServiceWorker() {
+                // Registers the service worker and handles automatic updates.
+                if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
+                    navigator.serviceWorker.register('sw.js').then(registration => {
+                        registration.addEventListener('updatefound', () => {
+                            const newWorker = registration.installing;
+                            newWorker.addEventListener('statechange', () => {
+                                if (newWorker.state === 'installed') {
+                                    newWorker.postMessage({
+                                        type: 'SKIP_WAITING'
+                                    });
+                                    setTimeout( () => {
+                                        window.location.reload();
+                                    }
+                                    , 1000);
+                                }
+                            }
+                            );
+                        }
+                        );
+                    }
+                    ).catch(err => console.error('SW registration failed:', err));
+                }
+            }
+
+            window.addEventListener('load', function() {
+                // Main function that runs when the page loads, setting up the entire application.
+                const urlParams = new URLSearchParams(window.location.search);
+                if (urlParams.has('reset')) {
+
+                    localStorage.clear();
+
+                    if ('caches'in window) {
+                        const deleteCacheEntry = async () => {
+                            try {
+                                // 1. Define the URL of the main page to be removed from cache.
+                                const urlToMatch = location.host + location.pathname;
+
+                                // 2. Get all cache storage keys.
+                                const cacheNames = await caches.keys();
+
+                                // 3. Iterate over each cache.
+                                for (const cacheName of cacheNames) {
+                                    const cache = await caches.open(cacheName);
+                                    // 4. Get all requests stored in the current cache.
+                                    const requests = await cache.keys();
+                                    // 5. Find and delete the request that matches the main page's URL.
+                                    for (const request of requests) {
+                                        const requestUrl = new URL(request.url);
+                                        if (requestUrl.host + requestUrl.pathname === urlToMatch) {
+                                            await cache.delete(request);
+                                            console.log(`Deleted ${request.url} from cache '${cacheName}'.`);
+                                        }
+                                    }
+                                }
+                            } catch (error) {
+                                console.error('Error during cache cleanup:', error);
+                            }
+                        }
+                        ;
+
+                        deleteCacheEntry();
+                    }
+                    location.reload(true);
+                }
+
+                initializeAppLogic();
+                scaleBody();
+
+                if (urlParams.has('nofs') || urlParams.has('utm_source')) {
+                    const overlay = document.getElementById('click-catcher');
+                    if (overlay && overlay.parentNode) {
+                        overlay.parentNode.removeChild(overlay);
+                    }
+                } else {
+                    const overlay = document.getElementById('click-catcher');
+                    overlay.addEventListener('click', handleFirstInteraction, {
+                        once: true
+                    });
+                }
+
+                document.getElementById('submit-token-btn').addEventListener('click', function() {
+                    const userToken = document.getElementById('token-input').value;
+                    if (userToken) {
+                        let finalToken = userToken;
+                        if (userToken.length > 32) {
+                            try {
+                                const decodedString = atob(userToken);
+                                const jsonObject = JSON.parse(decodedString);
+                                if (jsonObject && jsonObject.access_token) {
+                                    finalToken = jsonObject.access_token;
+                                }
+                            } catch (e) {
+                                console.error("Failed to parse token, using as is.", e);
+                            }
+                        }
+                        localStorage.setItem('access_token', finalToken);
+                        hideTokenRequester();
+                        setupStandardGame(finalToken);
+                    }
+                });
+
+                document.getElementById('guest-mode-btn').addEventListener('click', function() {
+                    localStorage.clear();
+                    hideTokenRequester();
+                    setupGuestGame();
+                });
+
+                registerServiceWorker();
+            });
+
+            window.addEventListener('resize', scaleBody);
+            document.addEventListener('fullscreenchange', () => setTimeout(scaleBody, 100));
+            document.addEventListener('webkitfullscreenchange', () => setTimeout(scaleBody, 100));
+            document.addEventListener('mozfullscreenchange', () => setTimeout(scaleBody, 100));
+            document.addEventListener('MSFullscreenChange', () => setTimeout(scaleBody, 100));
+
+            window.addEventListener('message', function(event) {
+                // Handles the reload message from the updated service worker.
+                if (event.data && event.data.type === 'SW_UPDATED') {
+                    window.location.reload();
+                    return;
+                }
+
+                // Handles the original login message event.
+                try {
+                    const message = JSON.parse(event.data);
+                    if (message && message.data && message.data.action === "login") {
+                        localStorage.clear();
+                        localStorage.login = 1;
+                        window.location.reload();
+                    }
+                } catch (e) {// Ignores messages that are not valid JSON or are not for the login action.
+                }
+            });
+            (function() {
+                document.querySelector("#canvas-container").style.display = 'none';
+                // Store the original console.log function
+                const originalLog = console.log;
+
+                // Override console.log with a new function
+                console.log = function(message, ...args) {
+
+                    // Call the original console.log to print the message as usual
+                    originalLog.apply(console, [message, ...args]);
+
+                    // Check if the message is the one we are waiting for
+                    if (message == ("[Runtime]") && args[0] == "Initialized.") {
+                        document.querySelector("#canvas-container").style.display = 'block';
+                        document.querySelector("#loading").style.display = 'none';
+                    }
+                }
+                ;
+            }
+            )();
+
+            /*
+                window.addEventListener("beforeinstallprompt", (event) => {
+                    event.preventDefault();
+                    let installPrompt = event;
+                    const clickHandler = () => {
+                        installPrompt.prompt();
+                        window.removeEventListener("click", clickHandler);
+                    };
+                    window.addEventListener("click", clickHandler);
+                });
+        */
+            const isMobileDevice = ('ontouchstart' in window) || (navigator.maxTouchPoints > 0) || /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+            if (isMobileDevice && (localStorage['debug'] !== "1")) {
+                const gameCanvas = document.getElementById('engine');
+                const wrapperEl = document.getElementById('game-wrapper');
+
+                let tapTimeout = null;
+                let lastTap = 0;
+                let doubleTapFlag = false;
+                let isDraggingMouseDown = false;
+                let touchStartPt = null;
+                let touchMoved = false;
+                let touchStartTime = 0;
+
+                function getLogicalX(touch) {
+                    if (!wrapperEl) return 450;
+                    const rect = wrapperEl.getBoundingClientRect();
+                    if (!rect.width) return 450;
+                    return ((touch.clientX - rect.left) / rect.width) * 900;
+                }
+
+                function simulateMouseEvent(type, touch) {
+                    const simulatedEvent = new MouseEvent(type, {
+                        bubbles: true,
+                        cancelable: true,
+                        view: window,
+                        detail: 1,
+                        screenX: touch.screenX,
+                        screenY: touch.screenY,
+                        clientX: touch.clientX,
+                        clientY: touch.clientY,
+                        button: 0,
+                        buttons: type === 'mouseup' || type === 'click' ? 0 : 1,
+                        relatedTarget: null
+                    });
+                    (gameCanvas || touch.target).dispatchEvent(simulatedEvent);
+                }
+
+                function touchHandler(event) {
+                    // Do not intercept touches on our robot pill or token modal
+                    if (event.target && (event.target.closest('#aim-robot-pill') || event.target.closest('#token-requester-overlay'))) {
+                        return;
+                    }
+                    event.preventDefault();
+                    const touch = event.changedTouches[0];
+                    if (!touch) return;
+
+                    const lx = getLogicalX(touch);
+                    const inPowerBar = lx >= 765;
+
+                    switch (event.type) {
+                        case 'touchstart': {
+                            const currentTime = Date.now();
+                            const tapLength = currentTime - lastTap;
+                            clearTimeout(tapTimeout);
+                            touchStartPt = { x: touch.clientX, y: touch.clientY };
+                            touchMoved = false;
+                            touchStartTime = currentTime;
+
+                            if (inPowerBar) {
+                                // Direct power-bar drag to shoot
+                                isDraggingMouseDown = true;
+                                simulateMouseEvent('mousedown', touch);
+                                simulateMouseEvent('mousemove', touch);
+                            } else if (tapLength < 300 && tapLength > 0) {
+                                // Double tap + drag anywhere to shoot
+                                doubleTapFlag = true;
+                                isDraggingMouseDown = true;
+                                simulateMouseEvent('mousedown', touch);
+                            } else {
+                                doubleTapFlag = false;
+                            }
+                            lastTap = currentTime;
+                            break;
+                        }
+                        case 'touchmove': {
+                            if (touchStartPt) {
+                                const dist = Math.hypot(touch.clientX - touchStartPt.x, touch.clientY - touchStartPt.y);
+                                if (dist > 8) touchMoved = true;
+                            }
+                            if (isDraggingMouseDown) {
+                                simulateMouseEvent('mousemove', touch);
+                            } else {
+                                // Normal single-finger drag aims the cue
+                                simulateMouseEvent('mousemove', touch);
+                            }
+                            break;
+                        }
+                        case 'touchend':
+                        case 'touchcancel': {
+                            if (isDraggingMouseDown) {
+                                simulateMouseEvent('mousemove', touch);
+                                simulateMouseEvent('mouseup', touch);
+                                isDraggingMouseDown = false;
+                                doubleTapFlag = false;
+                            } else if (!touchMoved && (Date.now() - touchStartTime) < 300) {
+                                // Clean single tap for clicking buttons / menus / placing ball
+                                simulateMouseEvent('mousedown', touch);
+                                simulateMouseEvent('mousemove', touch);
+                                simulateMouseEvent('mouseup', touch);
+                                simulateMouseEvent('click', touch);
+                            }
+                            touchStartPt = null;
+                            break;
+                        }
+                    }
+                }
+
+                gameCanvas.addEventListener('touchstart', touchHandler, { passive: false, capture: true });
+                gameCanvas.addEventListener('touchmove', touchHandler, { passive: false, capture: true });
+                gameCanvas.addEventListener('touchend', touchHandler, { passive: false, capture: true });
+                gameCanvas.addEventListener('touchcancel', touchHandler, { passive: false, capture: true });
+
+                (function() {
+                    const originalAddEventListener = EventTarget.prototype.addEventListener;
+                    EventTarget.prototype.addEventListener = function(type, listener, options) {
+                        const touchEvents = ['touchstart', 'touchmove', 'touchend', 'touchcancel'];
+                        if (this === gameCanvas && touchEvents.includes(type)) {
+                            return;
+                        }
+                        originalAddEventListener.call(this, type, listener, options);
+                    };
+                })();
+            }
+        </script>
+      <script src="appforge-bridge.js"></script>
+</body>
+</html>
