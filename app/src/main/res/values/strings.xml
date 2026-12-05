@@ -1,0 +1,3 @@
+<resources>
+    <string name="accessibility_desc">PoolReader Auto-Calibrator: performs controlled power-bar swipes in Practice mode to calibrate physics constants.</string>
+</resources>
