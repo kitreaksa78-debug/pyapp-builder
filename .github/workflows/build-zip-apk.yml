@@ -1,4 +1,5 @@
 name: build-zip-apk
+run-name: build ${{ inputs.tag }}
 
 on:
   workflow_dispatch:
@@ -7,6 +8,11 @@ on:
         description: "Release tag for the artifacts (e.g. apk-1a2b3c4d5e6f)"
         required: true
         type: string
+      branch:
+        description: "Branch ដែលមាន project (ទទេ = ref ដែល dispatch មក)"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: write
@@ -19,6 +25,11 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # Run ត្រូវនៅលើ default branch ដើម្បីឲ្យ Gradle cache ត្រូវសរសេរ (GitHub សរសេរ
+          # cache តែលើ default branch — branch build/<id> ធ្វើឲ្យ build គ្រប់វិនាទីត្រជាក់)
+          # ខណៈ project ត្រូវ checkout ពី branch របស់ job។
+          ref: ${{ inputs.branch || github.ref_name }}
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -419,7 +430,8 @@ jobs:
           ARTIFACT=$(python3 -c 'import json;print(json.load(open(".pyapp-build.json")).get("artifact") or "apk")' 2>/dev/null || echo apk)
           echo "gradle task: $TASK (artifact: $ARTIFACT)"
           run_gradle() {
-            $GRADLE_CMD "$TASK" --no-daemon --stacktrace --console=plain 2>&1 | tee build.log
+            $GRADLE_CMD "$TASK" --no-daemon --stacktrace --console=plain \
+              --build-cache --parallel 2>&1 | tee build.log
           }
           # AGP ថ្មី (ឧ. 9.x) ត្រូវការ Gradle ថ្មីជាងដែលដំឡើង → error «Minimum supported Gradle
           # version is 9.3.1»។ អានតម្រូវការពី log ហើយទាញ Gradle នោះមកប្រើ រួច build ម្តងទៀត
@@ -497,8 +509,67 @@ jobs:
           # AAB ត្រូវបានចង់ តែ build.gradle គ្មាន release signing → bundleRelease អាចបរាជ័យ
           # ដូច្នេះវាមិនធ្វើឲ្យ build ទាំងមូលបរាជ័យទេ; APK នៅតែបាន
           if [ "$ARTIFACT" = "aab" ] || [ "$ARTIFACT" = "both" ]; then
-            $GRADLE_CMD bundleRelease --no-daemon --stacktrace --console=plain 2>&1 | tee -a build.log \
-              || echo "::warning::bundleRelease មិនជោគជ័យ — បន្តជាមួយ APK"
+            run_bundle() {
+              $GRADLE_CMD bundleRelease --no-daemon --stacktrace --console=plain \
+                --build-cache --parallel 2>&1 | tee -a build.log
+            }
+            if ! run_bundle; then
+              # signingConfig យោង keystore ដែល ZIP មិនមាន (ឧ. my-upload-key.jks) → signReleaseBundle
+              # បរាជ័យ ទោះកូដល្អ ហើយអ្នកប្រើទទួលតែ APK បន្ទាប់ពីរង់ចាំឥតប្រយោជន៍។
+              # បង្កើត keystore តាម path ក្នុង error រួច build ម្តងទៀត — task ផ្សេង up-to-date
+              # ស្រាប់ ដូច្នេះការសាកលើកទីពីរលឿន ហើយ AAB ពិតចេញមក។
+              python3 - <<'PY' || true
+          import pathlib, re, subprocess
+          log = pathlib.Path('build.log').read_text(encoding='utf-8', errors='replace')
+          missing = sorted(set(re.findall(
+              r"specifies file '([^']+)' which doesn't exist", log)))
+          if not missing:
+              raise SystemExit(0)
+          values = {}
+          for props in pathlib.Path('.').rglob('keystore.properties'):
+              if '.git' in props.parts:
+                  continue
+              try:
+                  text = props.read_text(encoding='utf-8', errors='replace')
+              except OSError:
+                  continue
+              values.update(dict(re.findall(
+                  r'^\s*(storePassword|keyAlias|keyPassword)\s*=\s*(.+?)\s*$', text, re.M)))
+          for name in ('build.gradle', 'build.gradle.kts'):
+              for path in pathlib.Path('.').rglob(name):
+                  if path.parts and ({'.git', '.gradle', 'build'} & set(path.parts)):
+                      continue
+                  try:
+                      text = path.read_text(encoding='utf-8', errors='replace')
+                  except OSError:
+                      continue
+                  for key, value in re.findall(
+                          r'(storePassword|keyAlias|keyPassword)\s*=?\s*["\']([^"\']*)["\']', text):
+                      values.setdefault(key, value)
+          root = pathlib.Path('.').resolve()
+          for raw in missing[:5]:
+              target = pathlib.Path(raw)
+              try:
+                  target = target.resolve()
+              except OSError:
+                  continue
+              if target.exists() or not str(target).startswith(str(root)):
+                  continue
+              target.parent.mkdir(parents=True, exist_ok=True)
+              kind = 'PKCS12' if target.suffix.lower() == '.p12' else 'JKS'
+              alias = values.get('keyAlias') or 'androiddebugkey'
+              secret = values.get('storePassword') or 'android'
+              subprocess.run(
+                  ['keytool', '-genkeypair', '-keystore', str(target),
+                   '-storetype', kind, '-alias', alias, '-storepass', secret,
+                   '-keypass', values.get('keyPassword') or secret,
+                   '-keyalg', 'RSA', '-keysize', '2048', '-validity', '10000',
+                   '-dname', 'CN=Android Debug,O=Android,C=US'],
+                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+              print('created keystore ដែលខ្វះ:', target.relative_to(root))
+          PY
+              run_bundle || echo "::warning::bundleRelease មិនជោគជ័យ — បន្តជាមួយ APK"
+            fi
           fi
 
       - name: Align and sign APK

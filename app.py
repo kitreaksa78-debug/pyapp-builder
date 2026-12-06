@@ -330,24 +330,39 @@ class GitHub:
                       {"sha": commit["sha"], "force": True})
         return commit["sha"]
 
-    def dispatch(self, branch: str, tag: str, workflow: str = "") -> None:
+    def dispatch(self, branch: str, tag: str, workflow: str = "",
+                 ref: str = "") -> None:
+        """បញ្ជូន workflow។ `ref` = branch ដែល workflow រត់ (default branch ដើម្បីឲ្យ
+        Gradle cache ត្រូវសរសេរ) — project checkout ពី `branch` តាម input `branch`។"""
         wf = (workflow or GH_WORKFLOW).strip()
+        payload = {"ref": ref or branch, "inputs": {"tag": tag}}
+        if ref and ref != branch:
+            payload["inputs"]["branch"] = branch
         self.call(f"/repos/{self.repo}/actions/workflows/{wf}/dispatches", "POST",
-                  {"ref": branch, "inputs": {"tag": tag}})
+                  payload)
 
-    def find_run(self, branch: str, not_before: float):
-        data = self.call(f"/repos/{self.repo}/actions/runs?per_page=20")
+    def find_run(self, branch: str, not_before: float, tag: str = ""):
+        """រក run របស់ job នេះ។
+
+        Run ត្រូវ dispatch លើ default branch (ដើម្បីឲ្យ Gradle cache ត្រូវសរសេរ — GitHub
+        សរសេរ cache តែលើ default branch) ដូច្នេះ `head_branch` មិនមែន branch របស់ job។
+        `run-name` មាន tag ដែលមានតែមួយក្នុងមួយ job → រកតាមវាមុន។"""
+        data = self.call(
+            f"/repos/{self.repo}/actions/runs?event=workflow_dispatch&per_page=50")
+        fallback = None
         for run in data.get("workflow_runs", []):
-            if run.get("head_branch") != branch:
-                continue
             created = run.get("created_at", "")
             try:
                 ts = time.mktime(time.strptime(created, "%Y-%m-%dT%H:%M:%SZ")) - time.timezone
             except ValueError:
                 ts = not_before
-            if ts + 5 >= not_before:
+            if ts + 5 < not_before:
+                continue
+            if tag and tag in (run.get("display_title") or ""):
                 return run
-        return None
+            if fallback is None and run.get("head_branch") == branch:
+                fallback = run
+        return fallback
 
     def run_progress(self, run: dict, project_type: str = "") -> dict:
         """% ពិតប្រាកដពីជំហានរបស់ workflow (conclusion + started_at របស់ GitHub)។
@@ -492,7 +507,12 @@ def create_job(title: str, package: str, files: dict,
     try:
         client = gh()
         client.push_branch(meta["branch"], files, f"Build {title} ({tag})", clean=clean)
-        client.dispatch(meta["branch"], tag, meta["workflow"])
+        try:
+            # រត់លើ default branch → cache របស់ Gradle ត្រូវសរសេរ/រក្សាទុកឆ្លងកាត់ build
+            # (បើ dispatch លើ build/<id> នោះ cache អាន-បានតែ មិនសរសេរ → build ត្រជាក់រាល់ដង)
+            client.dispatch(meta["branch"], tag, meta["workflow"], ref=GH_BRANCH)
+        except Exception:  # noqa: BLE001 — workflow ចាស់គ្មាន input `branch` → បែបដើម
+            client.dispatch(meta["branch"], tag, meta["workflow"])
         meta["status"] = "building"
         meta["status_note"] = "បញ្ជូនទៅ GitHub Actions រួច — កំពុងតម្រៀបជួរ…"
     except Exception as exc:  # noqa: BLE001 — បង្ហាញកំហុសដល់អ្នកប្រើ
@@ -510,7 +530,7 @@ def refresh_job(meta: dict) -> dict:
     meta["checked"] = time.time()
     project_type = _job_project_type(meta)
     try:
-        run = gh().find_run(meta["branch"], meta["created"])
+        run = gh().find_run(meta["branch"], meta["created"], meta.get("tag", ""))
     except Exception as exc:  # noqa: BLE001
         meta["status_note"] = f"រង់ចាំ GitHub… ({exc})"
         save_job(meta)
