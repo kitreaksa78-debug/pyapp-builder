@@ -1,0 +1,175 @@
+{
+  "_comment": "Config for the 8 Ball Pool live-memory overlay. Every game-specific value is UNSET until measured on the target build; fill value, source (how it was found) and build (game version / module name) together. Hex strings like \"0x1A2B\" are accepted for rva, offset, size and chain values. A chain is \"rva:off1,off2,...\": start at moduleBase+rva, then for each offset read a pointer and add the offset.",
+  "build": {
+    "package": {
+      "value": "com.miniclip.eightballpool",
+      "source": "assumed from the user-supplied guideline zip; confirm with `pm list packages | grep miniclip` on the device",
+      "build": "n/a (package id)",
+      "kind": "string"
+    },
+    "module": {
+      "value": "libgame-BPM-GooglePlay-Gold-Release-Module-4098.so",
+      "source": "file name seen in the APK lib listing according to the user-supplied guideline zip; not yet confirmed in /proc/<pid>/maps",
+      "build": "Module-4098 (from the file name)",
+      "kind": "string"
+    }
+  },
+  "live": {
+    "table_min_x": {
+      "value": "UNSET",
+      "source": "UNSET",
+      "build": "UNSET",
+      "kind": "game_units",
+      "note": "lowest x of a ball CENTRE resting against the left/near cushion, in the unit the game stores positions in"
+    },
+    "table_max_x": {
+      "value": "UNSET",
+      "source": "UNSET",
+      "build": "UNSET",
+      "kind": "game_units"
+    },
+    "table_min_y": {
+      "value": "UNSET",
+      "source": "UNSET",
+      "build": "UNSET",
+      "kind": "game_units"
+    },
+    "table_max_y": {
+      "value": "UNSET",
+      "source": "UNSET",
+      "build": "UNSET",
+      "kind": "game_units"
+    },
+    "ball_radius": {
+      "value": "UNSET",
+      "source": "UNSET",
+      "build": "UNSET",
+      "kind": "game_units",
+      "note": "ball radius in the same unit; contact happens at 2 x radius between centres"
+    },
+    "cue_ball_id": {
+      "value": "UNSET",
+      "source": "UNSET",
+      "build": "UNSET",
+      "kind": "int",
+      "note": "value of the id field that marks the cue ball"
+    },
+    "balls_array_chain": {
+      "value": "UNSET",
+      "source": "UNSET",
+      "build": "UNSET",
+      "kind": "chain",
+      "note": "address of the slot (or of the array itself) holding the balls"
+    },
+    "balls_array_is_pointer": {
+      "value": "UNSET",
+      "source": "UNSET",
+      "build": "UNSET",
+      "kind": "bool",
+      "note": "true: the address above holds a pointer to the array; false: the array starts there"
+    },
+    "balls_elem_is_pointer": {
+      "value": "UNSET",
+      "source": "UNSET",
+      "build": "UNSET",
+      "kind": "bool",
+      "note": "true: each array slot holds a pointer to a ball object; false: ball structs are stored inline"
+    },
+    "balls_count_chain": {
+      "value": "UNSET",
+      "source": "UNSET",
+      "build": "UNSET",
+      "kind": "chain",
+      "note": "address of the ball count, or of the end pointer when balls_count_kind is end_ptr"
+    },
+    "balls_count_kind": {
+      "value": "UNSET",
+      "source": "UNSET",
+      "build": "UNSET",
+      "kind": "enum",
+      "note": "i32 | u32 | end_ptr"
+    },
+    "balls_stride": {
+      "value": "UNSET",
+      "source": "UNSET",
+      "build": "UNSET",
+      "kind": "size",
+      "note": "bytes between consecutive array slots (8 for an array of pointers)"
+    },
+    "balls_id_off": {
+      "value": "UNSET",
+      "source": "UNSET",
+      "build": "UNSET",
+      "kind": "offset",
+      "note": "int32 id inside the ball object"
+    },
+    "balls_x_off": {
+      "value": "UNSET",
+      "source": "UNSET",
+      "build": "UNSET",
+      "kind": "offset"
+    },
+    "balls_y_off": {
+      "value": "UNSET",
+      "source": "UNSET",
+      "build": "UNSET",
+      "kind": "offset"
+    },
+    "balls_present_off": {
+      "value": "UNSET",
+      "source": "UNSET",
+      "build": "UNSET",
+      "kind": "offset",
+      "note": "one byte that tells whether the ball is on the table"
+    },
+    "balls_present_mode": {
+      "value": "UNSET",
+      "source": "UNSET",
+      "build": "UNSET",
+      "kind": "enum",
+      "note": "nonzero_on_table | zero_on_table"
+    },
+    "balls_coord_type": {
+      "value": "UNSET",
+      "source": "UNSET",
+      "build": "UNSET",
+      "kind": "enum",
+      "note": "f32 | f64"
+    },
+    "aim_chain": {
+      "value": "UNSET",
+      "source": "UNSET",
+      "build": "UNSET",
+      "kind": "chain",
+      "note": "address of the structure that holds the current aim"
+    },
+    "aim_kind": {
+      "value": "UNSET",
+      "source": "UNSET",
+      "build": "UNSET",
+      "kind": "enum",
+      "note": "dir_xy (two components) | angle_rad (one angle, read as atan2(y, x) in game coordinates)"
+    },
+    "aim_value_type": {
+      "value": "UNSET",
+      "source": "UNSET",
+      "build": "UNSET",
+      "kind": "enum",
+      "note": "f32 | f64"
+    },
+    "aim_a_off": {
+      "value": "UNSET",
+      "source": "UNSET",
+      "build": "UNSET",
+      "kind": "offset",
+      "note": "x component, or the angle"
+    },
+    "aim_b_off": {
+      "value": "UNSET",
+      "source": "UNSET",
+      "build": "UNSET",
+      "kind": "offset",
+      "note": "y component; not needed for angle_rad"
+    }
+  }
+}
