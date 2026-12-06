@@ -1,0 +1,1042 @@
+package com.example.poolaimassist
+
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/**
+ * Stage 2: Local Contact Detection.
+ *
+ * Inspects ONLY the narrow corridor along the live white aiming ray (and its cushion bank
+ * legs up to 2 bounces) to detect the contacted object ball center & radius in the immediate
+ * impact zone, plus verifies the game's thin forward white post-contact line when present so
+ * post-impact trajectories match the real shot angle accurately anywhere on the table.
+ */
+class LocalContactDetector {
+
+    fun findContactAlongRay(
+        buffer: PixelBuffer,
+        table: DetectedTable,
+        rayOrigin: Pt,
+        rayDir: Pt,
+        cueRadius: Float,
+        suggestedEndPoint: Pt? = null,
+        previousOverlayResult: FrameAnalysisResult? = null
+    ): Ball? {
+        val initialDir = rayDir.normalized()
+        if (initialDir.length() < 1e-4f || !table.isValid) return null
+
+        val bounds = table.bounds
+        val minDim = min(bounds.width, bounds.height)
+        val expectedR = cueRadius.coerceIn(6f, minDim * 0.06f)
+        val cueBounds = bounds.inset(
+            table.cushionInsetPx + expectedR * 0.96f,
+            table.cushionInsetPx + expectedR * 0.96f
+        )
+
+        val feltHsv = floatArrayOf(table.feltHue, table.feltSaturation, table.feltValue)
+        val feltLum = ColorMath.luminance(table.feltColorArgb)
+        val hsvScratch = FloatArray(3)
+        val stepT = max(2f, expectedR * 0.16f)
+        val corridorHalfW = expectedR * 1.93f
+        val latStep = max(2f, expectedR * 0.25f)
+
+        val pocketAnchors = TablePocketMapper.pocketsFromTable(table).pockets.map { it.center }.ifEmpty {
+            listOf(
+                Pt(bounds.left, bounds.top),
+                Pt(bounds.centerX, bounds.top),
+                Pt(bounds.right, bounds.top),
+                Pt(bounds.right, bounds.bottom),
+                Pt(bounds.centerX, bounds.bottom),
+                Pt(bounds.left, bounds.bottom)
+            )
+        }
+        val pocketExclR = max(8f, minDim * 0.068f)
+        val pocketExclRSq = pocketExclR * pocketExclR
+        val pocketScratchRSq = (pocketExclR * 1.15f) * (pocketExclR * 1.15f)
+        val ignoredOverlaySegments = buildIgnoredOverlaySegments(previousOverlayResult, expectedR)
+        val ignoreOverlayDistSq = max(7.5f, expectedR * 0.48f).let { it * it }
+
+        var curOrigin = rayOrigin
+        var curDir = initialDir
+        val rejectedCenters = mutableListOf<Pt>()
+
+        for (bounceIdx in 0..MAX_SEARCH_BOUNCES) {
+            val wallHit = intersectRayWithRectAndNormal(curOrigin, curDir, cueBounds)
+            val wallDist = wallHit?.first?.distanceTo(curOrigin) ?: Float.MAX_VALUE
+            val startT = if (bounceIdx == 0) expectedR * 2.15f else expectedR * 0.65f
+            val segEndT = if (bounceIdx == 0 && suggestedEndPoint != null) {
+                (suggestedEndPoint - curOrigin).dot(curDir)
+            } else {
+                null
+            }
+            // When the game provides a finite white-line endpoint, search only the
+            // impact neighborhood around it. Scanning all the way to the far cushion
+            // can skip a partially occluded first ball and incorrectly select a second
+            // ball sitting close behind it in a cluster.
+            val physicalEndT = wallDist - expectedR * 0.05f
+            val endT = if (segEndT != null && segEndT > startT) {
+                min(physicalEndT, segEndT + expectedR * 2.5f)
+            } else {
+                physicalEndT
+            }
+
+            fun shouldSkipCandidate(ball: Ball): Boolean {
+                if (rejectedCenters.any { it.distanceTo(ball.center) <= expectedR * 1.1f }) {
+                    return true
+                }
+                if (bounceIdx > 0) return false
+                val hitT = intersectSweptCircle(curOrigin, curDir, ball.center, expectedR + ball.radius)
+                    ?: (ball.center - curOrigin).dot(curDir)
+                val ghostPos = curOrigin + curDir * hitT
+                val objDir = (ball.center - ghostPos).normalized()
+                val cutCos = objDir.dot(curDir).coerceIn(-1f, 1f)
+                val cutDeg = (kotlin.math.acos(cutCos.toDouble()) * 180.0 / PI).toFloat()
+
+                // Reject phantom razor-edge grazes (> 76.5 deg) unless confirmed by stub or exact end-of-line
+                if (cutDeg > 76.5f && ball.observedObjectDirection == null) {
+                    val nearSuggestedEnd = segEndT != null && abs(hitT - segEndT) <= expectedR * 1.25f
+                    if (!nearSuggestedEnd) {
+                        rejectedCenters.add(ball.center)
+                        return true
+                    }
+                }
+
+                // If game's thin white aiming line continues cleanly past ghostPos along curDir,
+                // this ball was a near-miss beside the ray (not an impact)!
+                val lineContinuesPast = (cutDeg > 38f || (segEndT != null && segEndT > hitT + expectedR * 1.45f)) &&
+                    hasWhiteAimContinuationBeyond(
+                        buffer = buffer,
+                        table = table,
+                        origin = curOrigin,
+                        dir = curDir,
+                        afterT = hitT,
+                        wallDist = wallDist,
+                        cueRadius = expectedR,
+                        feltHsv = feltHsv,
+                        feltLum = feltLum,
+                        hsvScratch = hsvScratch,
+                        ignoredOverlaySegments = ignoredOverlaySegments
+                    )
+                if (lineContinuesPast) {
+                    rejectedCenters.add(ball.center)
+                    return true
+                }
+                return false
+            }
+
+            if (endT > startT) {
+                val perp = Pt(-curDir.y, curDir.x)
+                var firstBlobPt: Pt? = null
+                var consecutiveBlobSteps = 0
+
+                var t = startT
+                while (t <= endT) {
+                    val basePt = curOrigin + curDir * t
+                    var nonFeltHits = 0
+                    var coloredHits = 0
+                    var sumLatX = 0f
+                    var sumLatY = 0f
+
+                    var lat = -corridorHalfW
+                    while (lat <= corridorHalfW + 0.01f) {
+                        val sx = (basePt.x + perp.x * lat).roundToInt()
+                        val sy = (basePt.y + perp.y * lat).roundToInt()
+                        if (sx in 0 until buffer.width && sy in 0 until buffer.height &&
+                            bounds.contains(Pt(sx.toFloat(), sy.toFloat()), margin = 2f)
+                        ) {
+                            val nearPocket = pocketAnchors.any { a ->
+                                val dx = sx - a.x
+                                val dy = sy - a.y
+                                dx * dx + dy * dy <= pocketExclRSq
+                            }
+                            if (!nearPocket) {
+                                val px = buffer.getPixel(sx, y = sy)
+                                if (!isFeltPixel(px, table.feltColorArgb, feltHsv, hsvScratch) &&
+                                    !isWhitenedFeltTint(px, feltHsv, hsvScratch)
+                                ) {
+                                    ColorMath.rgbToHsv(px, hsvScratch)
+                                    val isLowSatBright = hsvScratch[1] <= 0.28f && hsvScratch[2] >= 0.68f
+                                    val isThinUiStroke = if (isLowSatBright) {
+                                        val halfW = max(2, (expectedR * 0.14f).roundToInt())
+                                        val feltL = isFeltPixel(buffer.getPixel((sx - halfW).coerceAtLeast(0), sy), table.feltColorArgb, feltHsv, hsvScratch)
+                                        val feltR = isFeltPixel(buffer.getPixel((sx + halfW).coerceAtMost(buffer.width - 1), sy), table.feltColorArgb, feltHsv, hsvScratch)
+                                        val feltU = isFeltPixel(buffer.getPixel(sx, (sy - halfW).coerceAtLeast(0)), table.feltColorArgb, feltHsv, hsvScratch)
+                                        val feltD = isFeltPixel(buffer.getPixel(sx, (sy + halfW).coerceAtMost(buffer.height - 1)), table.feltColorArgb, feltHsv, hsvScratch)
+                                        (feltL && feltR) || (feltU && feltD)
+                                    } else {
+                                        false
+                                    }
+
+                                    if (!isThinUiStroke &&
+                                        !(ignoredOverlaySegments.isNotEmpty() && isNearAnySegmentSq(sx.toFloat(), sy.toFloat(), ignoredOverlaySegments, ignoreOverlayDistSq))
+                                    ) {
+                                        ColorMath.rgbToHsv(px, hsvScratch)
+                                        val sameHueFelt = ColorMath.hueDistance(hsvScratch[0], feltHsv[0]) <= 12f &&
+                                            hsvScratch[1] < feltHsv[1] - 0.04f &&
+                                            hsvScratch[2] >= feltHsv[2] * 0.75f
+                                        val isColoredOrDark = !sameHueFelt && (hsvScratch[1] >= 0.24f || hsvScratch[2] <= 0.34f)
+                                        nonFeltHits++
+                                        if (isColoredOrDark) {
+                                            coloredHits++
+                                        }
+                                        sumLatX += sx
+                                        sumLatY += sy
+                                    }
+                                }
+                            }
+                        }
+                        lat += latStep
+                    }
+
+                    if (coloredHits >= 2 || (nonFeltHits >= 4 && coloredHits >= 1)) {
+                        consecutiveBlobSteps++
+                        if (firstBlobPt == null) {
+                            firstBlobPt = Pt(sumLatX / max(1, nonFeltHits), sumLatY / max(1, nonFeltHits))
+                        }
+                        if (consecutiveBlobSteps >= 2) {
+                            val localCenter = firstBlobPt + curDir * (expectedR * 0.95f)
+                            val ball = extractLocalBallAt(
+                                buffer = buffer,
+                                table = table,
+                                approxCenter = localCenter,
+                                rayOrigin = curOrigin,
+                                rayDir = curDir,
+                                cueRadius = expectedR,
+                                feltHsv = feltHsv,
+                                feltLum = feltLum,
+                                hsvScratch = hsvScratch,
+                                enforceMinRayOriginDist = (bounceIdx == 0),
+                                ignoredOverlaySegments = ignoredOverlaySegments,
+                                suggestedGhostT = segEndT,
+                                excludedCenters = rejectedCenters
+                            )
+                            if (ball != null && !shouldSkipCandidate(ball)) {
+                                return ball
+                            }
+                            if (consecutiveBlobSteps >= 4) {
+                                consecutiveBlobSteps = 0
+                                firstBlobPt = null
+                            }
+                        }
+                    } else {
+                        consecutiveBlobSteps = 0
+                        firstBlobPt = null
+                    }
+                    t += stepT
+                }
+            }
+
+            // On Leg 0 only: if white aim line terminated sharply well inside the table, probe ahead of ghost center
+            if (bounceIdx == 0 && suggestedEndPoint != null && segEndT != null) {
+                if (segEndT > expectedR * 2.2f && segEndT < wallDist - expectedR * 1.2f) {
+                    val probe = suggestedEndPoint + curDir * (expectedR * 1.65f)
+                    val fallbackBall = extractLocalBallAt(
+                        buffer = buffer,
+                        table = table,
+                        approxCenter = probe,
+                        rayOrigin = curOrigin,
+                        rayDir = curDir,
+                        cueRadius = expectedR,
+                        feltHsv = feltHsv,
+                        feltLum = feltLum,
+                        hsvScratch = hsvScratch,
+                        enforceMinRayOriginDist = true,
+                        ignoredOverlaySegments = ignoredOverlaySegments,
+                        suggestedGhostT = segEndT,
+                        excludedCenters = rejectedCenters
+                    )
+                    if (fallbackBall != null && !shouldSkipCandidate(fallbackBall)) return fallbackBall
+                }
+            }
+
+            if (wallHit == null || bounceIdx == MAX_SEARCH_BOUNCES) break
+            val (hitPt, wallNormal) = wallHit
+            val scratched = pocketAnchors.any { a ->
+                val dx = hitPt.x - a.x
+                val dy = hitPt.y - a.y
+                dx * dx + dy * dy <= pocketScratchRSq
+            }
+            if (scratched) break
+
+            val dDotN = curDir.dot(wallNormal)
+            curDir = (curDir - wallNormal * (2f * dDotN)).normalized()
+            curOrigin = hitPt + wallNormal * 1.0f
+        }
+
+        return null
+    }
+
+    private fun extractLocalBallAt(
+        buffer: PixelBuffer,
+        table: DetectedTable,
+        approxCenter: Pt,
+        rayOrigin: Pt,
+        rayDir: Pt,
+        cueRadius: Float,
+        feltHsv: FloatArray,
+        feltLum: Float,
+        hsvScratch: FloatArray,
+        enforceMinRayOriginDist: Boolean,
+        ignoredOverlaySegments: List<Pair<Pt, Pt>>,
+        suggestedGhostT: Float? = null,
+        excludedCenters: List<Pt> = emptyList()
+    ): Ball? {
+        val searchR = (cueRadius * 2.85f).roundToInt().coerceAtLeast(20)
+        val x0 = (approxCenter.x - searchR).roundToInt().coerceIn(0, buffer.width - 2)
+        val y0 = (approxCenter.y - searchR).roundToInt().coerceIn(0, buffer.height - 2)
+        val x1 = (approxCenter.x + searchR).roundToInt().coerceIn(x0 + 2, buffer.width)
+        val y1 = (approxCenter.y + searchR).roundToInt().coerceIn(y0 + 2, buffer.height)
+        val rw = x1 - x0
+        val rh = y1 - y0
+        if (rw < 10 || rh < 10) return null
+
+        // A ball center cannot sit inside the cushion nose. Keep candidate centers on
+        // the same physical playing surface used by the cue-ball ray, rather than
+        // accepting pixels from the rail/shadow band as a valid near-wall ball.
+        val playableBallInset = table.cushionInsetPx + cueRadius * 0.96f
+        val playableBallBounds = table.bounds.inset(playableBallInset, playableBallInset)
+
+        val fgMask = BooleanArray(rw * rh)
+        val chromaMask = BooleanArray(rw * rh)
+        for (ry in 0 until rh) {
+            val y = y0 + ry
+            for (rx in 0 until rw) {
+                val x = x0 + rx
+                if (!table.bounds.contains(Pt(x.toFloat(), y.toFloat()), margin = 1f)) continue
+                val px = buffer.getPixel(x, y)
+                if (!isFeltPixel(px, table.feltColorArgb, feltHsv, hsvScratch) &&
+                    !isWhitenedFeltTint(px, feltHsv, hsvScratch)
+                ) {
+                    ColorMath.rgbToHsv(px, hsvScratch)
+                    val s = hsvScratch[1]
+                    val v = hsvScratch[2]
+                    val isSameHueDarkShadow = ColorMath.hueDistance(hsvScratch[0], feltHsv[0]) <= 15f &&
+                        v < feltHsv[2] * 0.72f && s >= 0.30f
+                    if (isSameHueDarkShadow) continue
+
+                    val isLowSatBright = s <= 0.28f && v >= 0.68f
+                    val isThinUiStroke = if (isLowSatBright) {
+                        val halfW = max(2, (cueRadius * 0.14f).roundToInt())
+                        val pxL = buffer.getPixel((x - halfW).coerceAtLeast(0), y)
+                        val pxR = buffer.getPixel((x + halfW).coerceAtMost(buffer.width - 1), y)
+                        val pxU = buffer.getPixel(x, (y - halfW).coerceAtLeast(0))
+                        val pxD = buffer.getPixel(x, (y + halfW).coerceAtMost(buffer.height - 1))
+                        val feltL = isFeltPixel(pxL, table.feltColorArgb, feltHsv, hsvScratch) || isWhitenedFeltTint(pxL, feltHsv, hsvScratch)
+                        val feltR = isFeltPixel(pxR, table.feltColorArgb, feltHsv, hsvScratch) || isWhitenedFeltTint(pxR, feltHsv, hsvScratch)
+                        val feltU = isFeltPixel(pxU, table.feltColorArgb, feltHsv, hsvScratch) || isWhitenedFeltTint(pxU, feltHsv, hsvScratch)
+                        val feltD = isFeltPixel(pxD, table.feltColorArgb, feltHsv, hsvScratch) || isWhitenedFeltTint(pxD, feltHsv, hsvScratch)
+                        val horizLine = feltL && feltR && !isChromaticBallPixel(pxU, feltHsv, hsvScratch) && !isChromaticBallPixel(pxD, feltHsv, hsvScratch)
+                        val vertLine = feltU && feltD && !isChromaticBallPixel(pxL, feltHsv, hsvScratch) && !isChromaticBallPixel(pxR, feltHsv, hsvScratch)
+                        horizLine || vertLine
+                    } else {
+                        false
+                    }
+                    if (isThinUiStroke) continue
+
+                    val idx = ry * rw + rx
+                    fgMask[idx] = true
+                    val isSameHueAsFelt = ColorMath.hueDistance(hsvScratch[0], feltHsv[0]) <= 12f && s < feltHsv[1] - 0.04f
+                    if (!isSameHueAsFelt && (s >= 0.24f || v <= 0.28f)) {
+                        chromaMask[idx] = true
+                    }
+                }
+            }
+        }
+
+        val rCandList = floatArrayOf(
+            cueRadius * 0.84f,
+            cueRadius * 0.92f,
+            cueRadius,
+            cueRadius * 1.08f
+        )
+        val minProjDist = if (enforceMinRayOriginDist) cueRadius * 1.85f else cueRadius * 0.35f
+        val minHitTDist = if (enforceMinRayOriginDist) cueRadius * 0.50f else 0.25f
+        val ringAngles = 12
+        val cosRing = FloatArray(ringAngles) { i -> cos(2.0 * PI * i / ringAngles).toFloat() }
+        val sinRing = FloatArray(ringAngles) { i -> sin(2.0 * PI * i / ringAngles).toFloat() }
+
+        fun scoreCandidate(gx: Float, gy: Float, rCand: Float, fineStep: Boolean = false): Float {
+            val pt = Pt(gx, gy)
+            if (!playableBallBounds.contains(pt)) return -1f
+            if (excludedCenters.any { it.distanceTo(pt) <= cueRadius * 0.95f }) return -1f
+            val fromCue = pt - rayOrigin
+            val proj = fromCue.dot(rayDir)
+            if (proj < minProjDist) return -1f
+            val perpDist = abs(fromCue.x * (-rayDir.y) + fromCue.y * rayDir.x)
+            if (perpDist > cueRadius * 2.08f) return -1f
+
+            val hitT = intersectSweptCircle(rayOrigin, rayDir, pt, cueRadius + rCand) ?: return -1f
+            if (hitT < minHitTDist * 0.85f) return -1f
+            // Do not let a second ball behind the line's actual impact point win just
+            // because two touching balls merge into one foreground search window.
+            if (suggestedGhostT != null && hitT > suggestedGhostT + cueRadius * 1.35f) return -1f
+
+            val innerR = rCand * 0.84f
+            val innerRSq = innerR * innerR
+            val coreRSq = (rCand * 0.46f) * (rCand * 0.46f)
+            val rInt = innerR.roundToInt().coerceAtLeast(3)
+            val step = if (fineStep) 1 else max(1, rInt / 6)
+            // Symmetric sample indices centered on 0 so integer step never introduces negative bias
+            val kMax = rInt / step
+
+            var innerTotal = 0
+            var innerFg = 0
+            var innerChroma = 0
+            var coreTotal = 0
+            var coreFg = 0
+
+            for (ky in -kMax..kMax) {
+                val dy = ky * step
+                val sy = (gy + dy).roundToInt()
+                val ry = sy - y0
+                if (ry !in 0 until rh) continue
+                for (kx in -kMax..kMax) {
+                    val dx = kx * step
+                    val dSq = (dx * dx + dy * dy).toFloat()
+                    if (dSq > innerRSq) continue
+                    val sx = (gx + dx).roundToInt()
+                    val rx = sx - x0
+                    if (rx !in 0 until rw) continue
+                    innerTotal++
+                    val idx = ry * rw + rx
+                    val isFg = fgMask[idx]
+                    if (isFg) innerFg++
+                    if (chromaMask[idx]) innerChroma++
+                    if (dSq <= coreRSq) {
+                        coreTotal++
+                        if (isFg) coreFg++
+                    }
+                }
+            }
+            if (innerTotal < 6) return -1f
+            val fillFrac = innerFg.toFloat() / innerTotal.toFloat()
+            if (fillFrac < 0.72f) return -1f
+            val coreFillFrac = if (coreTotal > 0) coreFg.toFloat() / coreTotal.toFloat() else fillFrac
+            if (coreFillFrac < 0.62f) return -1f
+            val chromaFrac = innerChroma.toFloat() / innerTotal.toFloat()
+            if (chromaFrac < 0.22f) return -1f
+
+            val outerRingR = rCand * 1.24f
+            var outerFelt = 0
+            var outerSamples = 0
+            for (i in 0 until ringAngles) {
+                val sx = (gx + cosRing[i] * outerRingR).roundToInt()
+                val sy = (gy + sinRing[i] * outerRingR).roundToInt()
+                if (sx !in 2 until (buffer.width - 2) || sy !in 2 until (buffer.height - 2)) continue
+                outerSamples++
+                val rx = sx - x0
+                val ry = sy - y0
+                val isFelt = if (rx in 0 until rw && ry in 0 until rh) {
+                    !fgMask[ry * rw + rx]
+                } else {
+                    val pOut = buffer.getPixel(sx, sy)
+                    isFeltPixel(pOut, table.feltColorArgb, feltHsv, hsvScratch) ||
+                        isWhitenedFeltTint(pOut, feltHsv, hsvScratch)
+                }
+                if (isFelt) outerFelt++
+            }
+            val feltSurround = if (outerSamples > 0) outerFelt.toFloat() / outerSamples.toFloat() else 0.5f
+            if (feltSurround < 0.34f) return -1f
+
+            val approxT = (approxCenter - rayOrigin).dot(rayDir)
+            val relHitPenalty = ((hitT - approxT) / max(10f, cueRadius)).coerceIn(-2f, 4f) * 0.04f
+            val sizePref = 1f - abs(rCand - cueRadius) / max(3f, cueRadius)
+            val alignPref = 1f - (perpDist / (cueRadius * 2.15f)).coerceIn(0f, 1f)
+            val endMatchBonus = if (suggestedGhostT != null) {
+                (1f - (abs(hitT - suggestedGhostT) / max(24f, cueRadius * 2.4f)).coerceIn(0f, 1f)) * 1.35f
+            } else {
+                0f
+            }
+            return fillFrac * 3.0f + coreFillFrac * 0.9f + feltSurround * 1.8f + chromaFrac * 1.15f +
+                sizePref * 1.3f + alignPref * 0.85f + endMatchBonus - relHitPenalty
+        }
+
+        var bestCx = -1f
+        var bestCy = -1f
+        var bestR = cueRadius
+        var bestScore = -1f
+
+        val margin = max(3, (cueRadius * 0.45f).roundToInt())
+        for (ry in margin until (rh - margin) step 2) {
+            for (rx in margin until (rw - margin) step 2) {
+                if (!fgMask[ry * rw + rx]) continue
+                val gx = (x0 + rx).toFloat()
+                val gy = (y0 + ry).toFloat()
+                for (rCand in rCandList) {
+                    val sc = scoreCandidate(gx, gy, rCand, fineStep = false)
+                    if (sc > bestScore) {
+                        bestScore = sc
+                        bestCx = gx
+                        bestCy = gy
+                        bestR = rCand
+                    }
+                }
+            }
+        }
+
+        if (bestCx < 0f) return null
+
+        // Fine grid pass using symmetric step=1 interior sampling
+        var refinedX = bestCx
+        var refinedY = bestCy
+        var fineBestScore = scoreCandidate(bestCx, bestCy, bestR, fineStep = true)
+        for (dy in -3..3) {
+            for (dx in -3..3) {
+                val tx = bestCx + dx
+                val ty = bestCy + dy
+                val sc = scoreCandidate(tx, ty, bestR, fineStep = true)
+                if (sc > fineBestScore) {
+                    fineBestScore = sc
+                    refinedX = tx
+                    refinedY = ty
+                }
+            }
+        }
+
+        // Radial edge-symmetry refinement removes bottom-shadow or specular centroid drift
+        val symCenter = refineCenterByEdgeSymmetry(
+            buffer = buffer,
+            table = table,
+            approx = Pt(refinedX, refinedY),
+            radius = bestR,
+            feltHsv = feltHsv,
+            hsvScratch = hsvScratch
+        )
+        val symScore = scoreCandidate(symCenter.x, symCenter.y, bestR, fineStep = true)
+        if (symScore > 0f && symScore >= fineBestScore * 0.96f) {
+            refinedX = symCenter.x
+            refinedY = symCenter.y
+        }
+
+        val radius = bestR.coerceIn(cueRadius * 0.84f, cueRadius * 1.10f)
+        var center = Pt(refinedX, refinedY)
+
+        val hitT = intersectSweptCircle(rayOrigin, rayDir, center, cueRadius + radius) ?: return null
+        if (hitT < minHitTDist) return null
+        val ghostCenter = rayOrigin + rayDir * hitT
+
+        // Verify game's thin white forward guide stub exiting the contacted ball when present
+        val stubDir = detectVerifiedObjectStubDirection(
+            buffer = buffer,
+            table = table,
+            targetCenter = center,
+            ghostCenter = ghostCenter,
+            incomingDir = rayDir,
+            radius = radius,
+            feltLum = feltLum,
+            hsvScratch = hsvScratch,
+            ignoredOverlaySegments = ignoredOverlaySegments
+        )
+        if (stubDir != null) {
+            // Re-seat target center consistently with ghost ball circle + verified stub direction
+            val alignedCenter = ghostCenter + stubDir * (cueRadius + radius)
+            if (alignedCenter.distanceTo(center) <= max(5.5f, radius * 0.48f) &&
+                playableBallBounds.contains(alignedCenter)
+            ) {
+                center = alignedCenter
+            }
+        }
+
+        val accentColor = sampleRepresentativeColor(buffer, center, radius, table.feltColorArgb, feltHsv, hsvScratch)
+        return Ball(
+            id = 999,
+            center = center,
+            radius = radius,
+            type = BallType.SOLID,
+            displayColorArgb = accentColor,
+            colorName = "Target",
+            label = "TARGET",
+            detectionConfidence = if (stubDir != null) 0.98f else 0.92f,
+            observedObjectDirection = stubDir
+        )
+    }
+
+    /**
+     * Casts 8 opposite-paired rays from [approx] to locate felt-to-ball boundaries along
+     * 0/45/90/135 deg axes and balances each clean felt-bounded pair so shadows do not skew center.
+     */
+    private fun refineCenterByEdgeSymmetry(
+        buffer: PixelBuffer,
+        table: DetectedTable,
+        approx: Pt,
+        radius: Float,
+        feltHsv: FloatArray,
+        hsvScratch: FloatArray
+    ): Pt {
+        val minEdge = radius * 0.72f
+        val maxEdge = radius * 1.24f
+
+        fun castBoundary(dx: Float, dy: Float): Float? {
+            var lastBallDist = -1f
+            var consecFelt = 0
+            val px = -dy
+            val py = dx
+            var d = radius * 0.45f
+            while (d <= maxEdge) {
+                val sx = (approx.x + dx * d).roundToInt()
+                val sy = (approx.y + dy * d).roundToInt()
+                if (sx !in 0 until buffer.width || sy !in 0 until buffer.height) return null
+                val pixel = buffer.getPixel(sx, sy)
+                val isFelt = isFeltPixel(pixel, table.feltColorArgb, feltHsv, hsvScratch) ||
+                    isWhitenedFeltTint(pixel, feltHsv, hsvScratch)
+                if (!isFelt) {
+                    ColorMath.rgbToHsv(pixel, hsvScratch)
+                    val isShadow = ColorMath.hueDistance(hsvScratch[0], feltHsv[0]) <= 15f &&
+                        hsvScratch[2] < feltHsv[2] * 0.72f && hsvScratch[1] >= 0.30f
+                    val isThinUiOrRingStroke = if (hsvScratch[1] <= 0.30f && hsvScratch[2] >= 0.66f) {
+                        val perpOff = max(2.2f, radius * 0.14f)
+                        val p1 = buffer.getPixel((sx + px * perpOff).roundToInt().coerceIn(0, buffer.width - 1), (sy + py * perpOff).roundToInt().coerceIn(0, buffer.height - 1))
+                        val p2 = buffer.getPixel((sx - px * perpOff).roundToInt().coerceIn(0, buffer.width - 1), (sy - py * perpOff).roundToInt().coerceIn(0, buffer.height - 1))
+                        val f1 = isFeltPixel(p1, table.feltColorArgb, feltHsv, hsvScratch) || isWhitenedFeltTint(p1, feltHsv, hsvScratch)
+                        val f2 = isFeltPixel(p2, table.feltColorArgb, feltHsv, hsvScratch) || isWhitenedFeltTint(p2, feltHsv, hsvScratch)
+                        f1 && f2
+                    } else {
+                        false
+                    }
+                    if (isShadow || isThinUiOrRingStroke) {
+                        consecFelt++
+                    } else {
+                        lastBallDist = d
+                        consecFelt = 0
+                    }
+                } else {
+                    consecFelt++
+                }
+                if (consecFelt >= 3 && lastBallDist >= minEdge) {
+                    return lastBallDist
+                }
+                d += 0.5f
+            }
+            return null
+        }
+
+        var shiftX = 0f
+        var shiftY = 0f
+        var pairCount = 0
+        for (i in 0 until 4) {
+            val rad = i * (PI / 4.0)
+            val dx = cos(rad).toFloat()
+            val dy = sin(rad).toFloat()
+            val dPos = castBoundary(dx, dy)
+            val dNeg = castBoundary(-dx, -dy)
+            if (dPos != null && dNeg != null && abs(dPos - dNeg) <= radius * 0.28f) {
+                val offset = (dPos - dNeg) * 0.5f
+                shiftX += dx * offset
+                shiftY += dy * offset
+                pairCount++
+            }
+        }
+        if (pairCount == 0) return approx
+        val avgShiftX = (shiftX / pairCount).coerceIn(-radius * 0.25f, radius * 0.25f)
+        val avgShiftY = (shiftY / pairCount).coerceIn(-radius * 0.25f, radius * 0.25f)
+        return Pt(approx.x + avgShiftX, approx.y + avgShiftY)
+    }
+
+    /**
+     * Detects 8 Ball Pool's crisp thin white post-contact object-ball guide stub outside [targetCenter].
+     * Enforces thinness (non-white flanks on both sides) so adjacent ball white stripes/glare
+     * never produce false matches, and ignores any drawn overlay segments from the previous frame.
+     */
+    private fun detectVerifiedObjectStubDirection(
+        buffer: PixelBuffer,
+        table: DetectedTable,
+        targetCenter: Pt,
+        ghostCenter: Pt,
+        incomingDir: Pt,
+        radius: Float,
+        feltLum: Float,
+        hsvScratch: FloatArray,
+        ignoredOverlaySegments: List<Pair<Pt, Pt>>
+    ): Pt? {
+        val approxObj = (targetCenter - ghostCenter).normalized().let {
+            if (it.length() > 0.5f) it else incomingDir.normalized()
+        }
+        val approxRad = atan2(approxObj.y.toDouble(), approxObj.x.toDouble())
+        val perp1 = Pt(-approxObj.y, approxObj.x)
+        val perp2 = Pt(approxObj.y, -approxObj.x)
+        val expectedCueDeflect = if (perp1.dot(incomingDir) >= perp2.dot(incomingDir)) perp1 else perp2
+        val innerBounds = table.bounds.inset(3f, 3f)
+        val feltHsv = floatArrayOf(table.feltHue, table.feltSaturation, table.feltValue)
+        val flankDist = max(4.0f, radius * 0.30f)
+        val overlayIgnoreSq = max(6.5f, radius * 0.42f).let { it * it }
+
+        fun isBrightWhiteStubPixel(x: Int, y: Int): Boolean {
+            if (x !in 0 until buffer.width || y !in 0 until buffer.height) return false
+            val px = buffer.getPixel(x, y)
+            ColorMath.rgbToHsv(px, hsvScratch)
+            return hsvScratch[1] <= 0.34f &&
+                (hsvScratch[2] >= 0.70f || ColorMath.luminance(px) >= max(0.60f, feltLum + 0.20f))
+        }
+
+        fun isFeltCoord(x: Int, y: Int): Boolean {
+            if (x !in 0 until buffer.width || y !in 0 until buffer.height) return false
+            return isFeltPixel(buffer.getPixel(x, y), table.feltColorArgb, feltHsv, hsvScratch)
+        }
+
+        data class StubEval(val dir: Pt, val angleRad: Double, val score: Float, val thinHits: Int)
+
+        fun evaluateAngle(candRad: Double): StubEval? {
+            val dx = cos(candRad).toFloat()
+            val dy = sin(candRad).toFloat()
+            val candDir = Pt(dx, dy)
+            if (candDir.dot(incomingDir) <= 0.05f) return null
+            if (candDir.dot(approxObj) < 0.90f) return null
+            if (abs(candDir.dot(expectedCueDeflect)) > 0.42f) return null
+            val px = -dy
+            val py = dx
+
+            var score = 0f
+            var thinHits = 0
+            var missStreak = 0
+            val dStart = radius * 1.12f
+            val dEnd = radius * 3.40f
+            var d = dStart
+            while (d <= dEnd) {
+                val sx = targetCenter.x + dx * d
+                val sy = targetCenter.y + dy * d
+                if (!innerBounds.contains(Pt(sx, sy))) break
+                if (ignoredOverlaySegments.isNotEmpty() && isNearAnySegmentSq(sx, sy, ignoredOverlaySegments, overlayIgnoreSq)) {
+                    d += 1.5f
+                    continue
+                }
+
+                val c0 = isBrightWhiteStubPixel(sx.roundToInt(), sy.roundToInt())
+                val c1 = isBrightWhiteStubPixel((sx + px).roundToInt(), (sy + py).roundToInt())
+                val c2 = isBrightWhiteStubPixel((sx - px).roundToInt(), (sy - py).roundToInt())
+                if (c0 || c1 || c2) {
+                    val f1x = (sx + px * flankDist).roundToInt()
+                    val f1y = (sy + py * flankDist).roundToInt()
+                    val f2x = (sx - px * flankDist).roundToInt()
+                    val f2y = (sy - py * flankDist).roundToInt()
+                    val fl1 = isBrightWhiteStubPixel(f1x, f1y)
+                    val fl2 = isBrightWhiteStubPixel(f2x, f2y)
+                    val felt1 = isFeltCoord(f1x, f1y)
+                    val felt2 = isFeltCoord(f2x, f2y)
+                    if (!fl1 && !fl2 && (felt1 || felt2)) {
+                        score += if (c0) 1.0f else 0.75f
+                        thinHits++
+                        missStreak = 0
+                    } else if ((!fl1 || !fl2) && (felt1 || felt2)) {
+                        score += 0.25f
+                    } else {
+                        missStreak++
+                    }
+                } else {
+                    missStreak++
+                    if (thinHits >= 3 && missStreak >= 4) break
+                }
+                d += 1.5f
+            }
+
+            return if (score >= 3.2f && thinHits >= 3) StubEval(candDir, candRad, score, thinHits) else null
+        }
+
+        // Coarse pass: +/- 18 deg around geometric line-of-centers (never jumps onto 90 deg cue deflection stub)
+        var bestCoarse: StubEval? = null
+        var deg = -18.0
+        while (deg <= 18.01) {
+            val eval = evaluateAngle(approxRad + deg * PI / 180.0)
+            if (eval != null && (bestCoarse == null || eval.score > bestCoarse.score)) {
+                bestCoarse = eval
+            }
+            deg += 1.5
+        }
+        val coarsePeak = bestCoarse ?: return null
+
+        // Fine sub-degree pass: +/- 2.5 deg step 0.25 deg around coarse peak (Gaussian tie-break toward peak center)
+        var bestFine = coarsePeak
+        var fineDeg = -2.5
+        val weightedSumX = doubleArrayOf(0.0)
+        val weightedSumY = doubleArrayOf(0.0)
+        var totalWeight = 0f
+        while (fineDeg <= 2.51) {
+            val eval = evaluateAngle(coarsePeak.angleRad + fineDeg * PI / 180.0)
+            if (eval != null) {
+                if (eval.score > bestFine.score) {
+                    bestFine = eval
+                }
+                if (eval.score >= coarsePeak.score * 0.85f) {
+                    val w = eval.score * eval.score
+                    weightedSumX[0] += (eval.dir.x * w).toDouble()
+                    weightedSumY[0] += (eval.dir.y * w).toDouble()
+                    totalWeight += w
+                }
+            }
+            fineDeg += 0.25
+        }
+
+        val finalDir = if (totalWeight > 0f) {
+            Pt(weightedSumX[0].toFloat(), weightedSumY[0].toFloat()).normalized()
+        } else {
+            bestFine.dir
+        }
+        return if (finalDir.dot(incomingDir) > 0.02f && finalDir.length() > 0.9f) finalDir else null
+    }
+
+    private fun hasWhiteAimContinuationBeyond(
+        buffer: PixelBuffer,
+        table: DetectedTable,
+        origin: Pt,
+        dir: Pt,
+        afterT: Float,
+        wallDist: Float,
+        cueRadius: Float,
+        feltHsv: FloatArray,
+        feltLum: Float,
+        hsvScratch: FloatArray,
+        ignoredOverlaySegments: List<Pair<Pt, Pt>>
+    ): Boolean {
+        val dStart = afterT + cueRadius * 1.15f
+        val dEnd = min(wallDist - cueRadius * 0.85f, afterT + cueRadius * 5.0f)
+        if (dEnd <= dStart + cueRadius * 1.2f) return false
+
+        val step = max(2.5f, cueRadius * 0.22f)
+        val px = -dir.y
+        val py = dir.x
+        val flankOff = max(3.5f, cueRadius * 0.32f)
+        val ignoreSq = max(6.5f, cueRadius * 0.44f).let { it * it }
+        val innerBounds = table.bounds.inset(3f, 3f)
+
+        var checked = 0
+        var thinWhiteHits = 0
+        var d = dStart
+        while (d <= dEnd) {
+            val sx = origin.x + dir.x * d
+            val sy = origin.y + dir.y * d
+            if (!innerBounds.contains(Pt(sx, sy))) break
+            if (ignoredOverlaySegments.isNotEmpty() && isNearAnySegmentSq(sx, sy, ignoredOverlaySegments, ignoreSq)) {
+                d += step
+                continue
+            }
+            checked++
+
+            fun isWhite(ix: Int, iy: Int): Boolean {
+                if (ix !in 0 until buffer.width || iy !in 0 until buffer.height) return false
+                val c = buffer.getPixel(ix, iy)
+                ColorMath.rgbToHsv(c, hsvScratch)
+                return hsvScratch[1] <= 0.34f &&
+                    (hsvScratch[2] >= 0.62f || ColorMath.luminance(c) >= max(0.54f, feltLum + 0.16f))
+            }
+
+            val cHit = isWhite(sx.roundToInt(), sy.roundToInt()) ||
+                isWhite((sx + px * 1.3f).roundToInt(), (sy + py * 1.3f).roundToInt()) ||
+                isWhite((sx - px * 1.3f).roundToInt(), (sy - py * 1.3f).roundToInt())
+            if (cHit) {
+                val f1x = (sx + px * flankOff).roundToInt().coerceIn(0, buffer.width - 1)
+                val f1y = (sy + py * flankOff).roundToInt().coerceIn(0, buffer.height - 1)
+                val f2x = (sx - px * flankOff).roundToInt().coerceIn(0, buffer.width - 1)
+                val f2y = (sy - py * flankOff).roundToInt().coerceIn(0, buffer.height - 1)
+                val w1 = isWhite(f1x, f1y)
+                val w2 = isWhite(f2x, f2y)
+                val felt1 = !w1 && isFeltPixel(buffer.getPixel(f1x, f1y), table.feltColorArgb, feltHsv, hsvScratch)
+                val felt2 = !w2 && isFeltPixel(buffer.getPixel(f2x, f2y), table.feltColorArgb, feltHsv, hsvScratch)
+                if (!w1 && !w2 && (felt1 || felt2)) {
+                    thinWhiteHits++
+                }
+            }
+            d += step
+        }
+        return checked >= 5 && thinWhiteHits >= 4 && (thinWhiteHits.toFloat() / checked) >= 0.42f
+    }
+
+    private fun intersectSweptCircle(
+        origin: Pt,
+        dir: Pt,
+        targetCenter: Pt,
+        collisionRadius: Float
+    ): Float? {
+        val toTarget = targetCenter - origin
+        val proj = toTarget.dot(dir)
+        if (proj <= 0f) return null
+        val perpSq = toTarget.dot(toTarget) - proj * proj
+        val rSq = collisionRadius * collisionRadius
+        if (perpSq > rSq) return null
+        val halfChord = sqrt(max(0f, rSq - perpSq))
+        val impactT = proj - halfChord
+        return if (impactT > 0.1f) impactT else null
+    }
+
+    private fun intersectRayWithRectAndNormal(
+        origin: Pt,
+        dir: Pt,
+        bounds: RectBounds
+    ): Pair<Pt, Pt>? {
+        var bestT = Float.MAX_VALUE
+        var bestNormal = Pt(0f, 0f)
+
+        if (abs(dir.x) > 1e-5f) {
+            val tLeft = (bounds.left - origin.x) / dir.x
+            if (tLeft > 0.5f && tLeft < bestT) {
+                val y = origin.y + dir.y * tLeft
+                if (y in bounds.top..bounds.bottom) {
+                    bestT = tLeft
+                    bestNormal = Pt(1f, 0f)
+                }
+            }
+            val tRight = (bounds.right - origin.x) / dir.x
+            if (tRight > 0.5f && tRight < bestT) {
+                val y = origin.y + dir.y * tRight
+                if (y in bounds.top..bounds.bottom) {
+                    bestT = tRight
+                    bestNormal = Pt(-1f, 0f)
+                }
+            }
+        }
+
+        if (abs(dir.y) > 1e-5f) {
+            val tTop = (bounds.top - origin.y) / dir.y
+            if (tTop > 0.5f && tTop < bestT) {
+                val x = origin.x + dir.x * tTop
+                if (x in bounds.left..bounds.right) {
+                    bestT = tTop
+                    bestNormal = Pt(0f, 1f)
+                }
+            }
+            val tBottom = (bounds.bottom - origin.y) / dir.y
+            if (tBottom > 0.5f && tBottom < bestT) {
+                val x = origin.x + dir.x * tBottom
+                if (x in bounds.left..bounds.right) {
+                    bestT = tBottom
+                    bestNormal = Pt(0f, -1f)
+                }
+            }
+        }
+
+        return if (bestT < Float.MAX_VALUE) {
+            (origin + dir * bestT) to bestNormal
+        } else {
+            null
+        }
+    }
+
+    private fun sampleRepresentativeColor(
+        buffer: PixelBuffer,
+        center: Pt,
+        radius: Float,
+        feltArgb: Int,
+        feltHsv: FloatArray,
+        scratch: FloatArray
+    ): Int {
+        val rInt = (radius * 0.75f).roundToInt().coerceAtLeast(3)
+        var sumR = 0L
+        var sumG = 0L
+        var sumB = 0L
+        var count = 0
+        for (dy in -rInt..rInt step 2) {
+            for (dx in -rInt..rInt step 2) {
+                if (dx * dx + dy * dy > rInt * rInt) continue
+                val sx = (center.x + dx).roundToInt().coerceIn(0, buffer.width - 1)
+                val sy = (center.y + dy).roundToInt().coerceIn(0, buffer.height - 1)
+                val px = buffer.getPixel(sx, sy)
+                if (isFeltPixel(px, feltArgb, feltHsv, scratch)) continue
+                ColorMath.rgbToHsv(px, scratch)
+                if (scratch[1] >= 0.24f || scratch[2] <= 0.24f) {
+                    sumR += ColorMath.red(px)
+                    sumG += ColorMath.green(px)
+                    sumB += ColorMath.blue(px)
+                    count++
+                }
+            }
+        }
+        return if (count > 0) {
+            ColorMath.argb((sumR / count).toInt(), (sumG / count).toInt(), (sumB / count).toInt())
+        } else {
+            ColorMath.argb(255, 213, 79)
+        }
+    }
+
+    private fun isChromaticBallPixel(px: Int, feltHsv: FloatArray, scratch: FloatArray): Boolean {
+        ColorMath.rgbToHsv(px, scratch)
+        if (scratch[1] < 0.24f || scratch[2] < 0.14f) return false
+        return ColorMath.hueDistance(scratch[0], feltHsv[0]) > 18f || abs(scratch[1] - feltHsv[1]) > 0.30f
+    }
+
+    private fun isWhitenedFeltTint(px: Int, feltHsv: FloatArray, scratch: FloatArray): Boolean {
+        ColorMath.rgbToHsv(px, scratch)
+        return ColorMath.hueDistance(scratch[0], feltHsv[0]) <= 12f &&
+            scratch[1] in 0.20f..(feltHsv[1] - 0.06f) &&
+            scratch[2] > feltHsv[2] + 0.03f
+    }
+
+    private fun isFeltPixel(px: Int, feltArgb: Int, feltHsv: FloatArray, scratch: FloatArray): Boolean {
+        ColorMath.rgbToHsv(px, scratch)
+        if (scratch[1] < 0.14f || scratch[2] < 0.14f) return false
+        val feltLum = max(0.06f, ColorMath.luminance(feltArgb))
+        val lumRatio = ColorMath.luminance(px) / feltLum
+        return ColorMath.hueDistance(scratch[0], feltHsv[0]) <= 15f &&
+            abs(scratch[1] - feltHsv[1]) <= 0.36f &&
+            abs(scratch[2] - feltHsv[2]) <= 0.36f &&
+            lumRatio in 0.35f..1.75f &&
+            ColorMath.rgbDistance(px, feltArgb) <= 130f
+    }
+
+    private fun buildIgnoredOverlaySegments(
+        previous: FrameAnalysisResult?,
+        expectedR: Float
+    ): List<Pair<Pt, Pt>> {
+        if (previous == null) return emptyList()
+        val segments = mutableListOf<Pair<Pt, Pt>>()
+        val bankPath = previous.liveAimCushionPath
+        for (i in 1 until bankPath.lastIndex) {
+            segments.add(bankPath[i] to bankPath[i + 1])
+        }
+        val prevTarget = previous.contactedBall
+        for (guide in previous.shotGuides) {
+            val cueDeflect = guide.cushionBouncePoints
+            for (i in 0 until cueDeflect.lastIndex) {
+                segments.add(cueDeflect[i] to cueDeflect[i + 1])
+            }
+            val objPath = guide.objectBallBouncePoints
+            for (i in 0 until objPath.lastIndex) {
+                val a = objPath[i]
+                val b = objPath[i + 1]
+                if (i == 0 && prevTarget != null) {
+                    val ab = b - a
+                    val len = ab.length()
+                    if (len > expectedR * 1.6f) {
+                        val safeStart = a + ab.normalized() * (expectedR * 1.45f)
+                        segments.add(safeStart to b)
+                    }
+                } else {
+                    segments.add(a to b)
+                }
+            }
+        }
+        return segments
+    }
+
+    private fun isNearAnySegmentSq(
+        x: Float,
+        y: Float,
+        segments: List<Pair<Pt, Pt>>,
+        threshSq: Float
+    ): Boolean {
+        for ((a, b) in segments) {
+            val abx = b.x - a.x
+            val aby = b.y - a.y
+            val lenSq = abx * abx + aby * aby
+            val distSq = if (lenSq < 1e-4f) {
+                (x - a.x) * (x - a.x) + (y - a.y) * (y - a.y)
+            } else {
+                val t = (((x - a.x) * abx + (y - a.y) * aby) / lenSq).coerceIn(0f, 1f)
+                val px = a.x + abx * t
+                val py = a.y + aby * t
+                (x - px) * (x - px) + (y - py) * (y - py)
+            }
+            if (distSq <= threshSq) return true
+        }
+        return false
+    }
+
+    companion object {
+        private const val MAX_SEARCH_BOUNCES = 2
+    }
+}
