@@ -559,14 +559,17 @@ jobs:
               kind = 'PKCS12' if target.suffix.lower() == '.p12' else 'JKS'
               alias = values.get('keyAlias') or 'androiddebugkey'
               secret = values.get('storePassword') or 'android'
-              subprocess.run(
-                  ['keytool', '-genkeypair', '-keystore', str(target),
-                   '-storetype', kind, '-alias', alias, '-storepass', secret,
-                   '-keypass', values.get('keyPassword') or secret,
-                   '-keyalg', 'RSA', '-keysize', '2048', '-validity', '10000',
-                   '-dname', 'CN=Android Debug,O=Android,C=US'],
-                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-              print('created keystore ដែលខ្វះ:', target.relative_to(root))
+              try:
+                  subprocess.run(
+                      ['keytool', '-genkeypair', '-keystore', str(target),
+                       '-storetype', kind, '-alias', alias, '-storepass', secret,
+                       '-keypass', values.get('keyPassword') or secret,
+                       '-keyalg', 'RSA', '-keysize', '2048', '-validity', '10000',
+                       '-dname', 'CN=Android Debug,O=Android,C=US'],
+                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+                  print('created keystore ដែលខ្វះ:', target.relative_to(root))
+              except OSError as exc:
+                  print('::warning::បង្កើត keystore មិនបាន:', target, exc)
           PY
               run_bundle || echo "::warning::bundleRelease មិនជោគជ័យ — បន្តជាមួយ APK"
             fi
