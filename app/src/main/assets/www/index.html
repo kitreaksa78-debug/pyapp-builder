@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="km">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Rebase Aim Full App</title>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #0f172a; color: #e2e8f0; margin: 0; padding: 16px; }
+    .card { background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 16px; margin-bottom: 14px; }
+    h2 { margin: 0 0 8px 0; color: #38bdf8; font-size: 18px; }
+    button { background: #0284c7; color: #fff; border: none; padding: 10px 14px; border-radius: 8px; font-weight: bold; margin-right: 8px; margin-top: 8px; }
+    input[type="file"] { width: 100%; margin-top: 8px; padding: 8px; background: #0f172a; color: #fff; border-radius: 8px; border: 1px solid #475569; box-sizing: border-box; }
+    pre { background: #090d16; padding: 12px; border-radius: 8px; font-size: 12px; overflow-x: auto; white-space: pre-wrap; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2>Rebase Aim &amp; APK Inspector</h2>
+    <p>ដំណើរការ WebView ពេញលេញជាមួយ <code>assets/www/index.html</code>, NativeBridge និង ZIP/APK entry scanner។</p>
+    <button onclick="runOverlayPerm()">Overlay Permission</button>
+    <button onclick="runNativeSim()">Test Native Trajectory</button>
+    <input type="file" id="apkFile" accept=".apk,.xapk,.zip" />
+    <button onclick="scanArchive()">Scan APK / ZIP</button>
+    <pre id="out">Ready.</pre>
+  </div>
+
+  <script>
+    function setOut(msg) {
+      document.getElementById("out").textContent = msg;
+    }
+
+    function runOverlayPerm() {
+      if (window.NativeBridge) {
+        const ok = window.NativeBridge.canDrawOverlay();
+        if (!ok) window.NativeBridge.requestOverlayPermission();
+        setOut("Overlay permission granted: " + ok);
+      } else {
+        setOut("NativeBridge unavailable.");
+      }
+    }
+
+    function runNativeSim() {
+      if (window.NativeBridge) {
+        const res = window.NativeBridge.sampleTrajectory(-0.4, 0.0, 1.0, 0.05);
+        setOut("Native result: " + res);
+      } else {
+        setOut("NativeBridge unavailable.");
+      }
+    }
+
+    async function scanArchive() {
+      const inp = document.getElementById("apkFile");
+      if (!inp.files || !inp.files.length) {
+        setOut("សូមជ្រើសរើសឯកសារ .apk ឬ .zip ជាមុនសិន។");
+        return;
+      }
+      const f = inp.files[0];
+      const buf = new Uint8Array(await f.arrayBuffer());
+      const entries = parseZipEntries(buf);
+      const libs = entries.filter(e => e.startsWith("lib/") && e.endsWith(".so"));
+      const dex = entries.filter(e => e.endsWith(".dex"));
+      setOut(
+        "File: " + f.name + " (" + f.size + " bytes)
+" +
+        "Total entries: " + entries.length + "
+" +
+        "Native .so (" + libs.length + "):
+  " + (libs.join("
+  ") || "None") + "
+" +
+        "DEX (" + dex.length + "):
+  " + (dex.join("
+  ") || "None")
+      );
+    }
+
+    function parseZipEntries(bytes) {
+      let eocd = -1;
+      for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--) {
+        if (bytes[i] === 0x50 && bytes[i+1] === 0x4b && bytes[i+2] === 0x05 && bytes[i+3] === 0x06) {
+          eocd = i;
+          break;
+        }
+      }
+      if (eocd < 0) return [];
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      const count = view.getUint16(eocd + 10, true);
+      let off = view.getUint32(eocd + 16, true);
+      const dec = new TextDecoder("utf-8");
+      const out = [];
+      for (let i = 0; i < count && off + 46 <= bytes.length; i++) {
+        if (view.getUint32(off, true) !== 0x02014b50) break;
+        const nLen = view.getUint16(off + 28, true);
+        const eLen = view.getUint16(off + 30, true);
+        const cLen = view.getUint16(off + 32, true);
+        out.push(dec.decode(bytes.subarray(off + 46, off + 46 + nLen)));
+        off += 46 + nLen + eLen + cLen;
+      }
+      return out;
+    }
+  </script>
+</body>
+</html>
