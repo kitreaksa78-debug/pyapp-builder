@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="km">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>APK Reverse & Asset Extractor</title>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #0f172a; color: #e2e8f0; margin: 0; padding: 24px; }
+    .container { max-width: 960px; margin: 0 auto; }
+    .card { background: #1e293b; border-radius: 12px; padding: 20px; margin-bottom: 20px; border: 1px solid #334155; }
+    h1 { color: #38bdf8; margin-top: 0; }
+    input[type="file"] { background: #0f172a; padding: 10px; border-radius: 8px; border: 1px solid #475569; color: #fff; width: 100%; box-sizing: border-box; }
+    button { background: #0284c7; color: #fff; border: none; padding: 12px 20px; border-radius: 8px; font-weight: bold; cursor: pointer; margin-top: 12px; }
+    button:hover { background: #0369a1; }
+    table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 14px; }
+    th, td { text-align: left; padding: 8px; border-bottom: 1px solid #334155; }
+    th { color: #94a3b8; }
+    .badge-ok { background: #065f46; color: #6ee7b7; padding: 2px 8px; border-radius: 999px; font-size: 12px; }
+    .badge-warn { background: #7f1d1d; color: #fca5a5; padding: 2px 8px; border-radius: 999px; font-size: 12px; }
+    .dl-btn { display: inline-block; background: #10b981; color: #064e3b; padding: 10px 16px; border-radius: 8px; text-decoration: none; font-weight: bold; margin-top: 10px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="card">
+      <h1>APK Binary & Asset Extractor</h1>
+      <p>Upload ឯកសារ <code>.apk</code> ឬ <code>.xapk</code> ដើម្បីទាញយក Native Libraries (<code>.so</code>), <code>classes.dex</code>, Configs និងពិនិត្យ ELF Header / Packing។</p>
+      <input type="file" id="apkInput" accept=".apk,.xapk,.zip" />
+      <button onclick="uploadApk()">Upload &amp; Extract Files</button>
+      <p id="statusText"></p>
+    </div>
+
+    <div id="resultCard" class="card" style="display:none;">
+      <h2>លទ្ធផលវិភាគ APK</h2>
+      <p><strong>Engine:</strong> <span id="engineType"></span></p>
+      <p><strong>ចំនួនឯកសារសរុបក្នុង APK:</strong> <span id="totalFiles"></span></p>
+      <a id="downloadLink" class="dl-btn" href="#">Download Extracted Bundle (.ZIP)</a>
+
+      <h3>Native Libraries (.so)</h3>
+      <table>
+        <thead>
+          <tr><th>Path</th><th>Size (Bytes)</th><th>ELF Header</th><th>SHA-256</th></tr>
+        </thead>
+        <tbody id="libsTable"></tbody>
+      </table>
+
+      <h3>DEX Files</h3>
+      <table>
+        <thead>
+          <tr><th>Path</th><th>Size (Bytes)</th><th>SHA-256</th></tr>
+        </thead>
+        <tbody id="dexTable"></tbody>
+      </table>
+
+      <h3>Endpoints / URLs ដែលរកឃើញក្នុង Config</h3>
+      <ul id="urlsList"></ul>
+    </div>
+  </div>
+
+  <script>
+    async function uploadApk() {
+      const input = document.getElementById("apkInput");
+      const status = document.getElementById("statusText");
+      if (!input.files.length) {
+        status.textContent = "សូមជ្រើសរើសឯកសារ APK ជាមុនសិន!";
+        return;
+      }
+      const formData = new FormData();
+      formData.append("apk_file", input.files[0]);
+      status.textContent = "កំពុង Upload និងស្រង់ឯកសារ...";
+
+      try {
+        const res = await fetch("/upload", { method: "POST", body: formData });
+        const data = await res.json();
+        if (!res.ok) {
+          status.textContent = "Error: " + (data.error || "Failed");
+          return;
+        }
+        status.textContent = "រួចរាល់!";
+        document.getElementById("resultCard").style.display = "block";
+        document.getElementById("engineType").textContent = data.engine_type;
+        document.getElementById("totalFiles").textContent = data.total_files_in_apk;
+        document.getElementById("downloadLink").href = "/download/" + data.bundle_zip;
+
+        const libsTbody = document.getElementById("libsTable");
+        libsTbody.innerHTML = "";
+        data.native_libs.forEach(lib => {
+          const badge = lib.valid_elf_header
+            ? '<span class="badge-ok">Valid ELF</span>'
+            : '<span class="badge-warn">Packed / Encrypted</span>';
+          libsTbody.innerHTML += `<tr><td>${lib.path}</td><td>${lib.size.toLocaleString()}</td><td>${badge}</td><td>${lib.sha256}</td></tr>`;
+        });
+
+        const dexTbody = document.getElementById("dexTable");
+        dexTbody.innerHTML = "";
+        data.dex_files.forEach(d => {
+          dexTbody.innerHTML += `<tr><td>${d.path}</td><td>${d.size.toLocaleString()}</td><td>${d.sha256}</td></tr>`;
+        });
+
+        const urlsList = document.getElementById("urlsList");
+        urlsList.innerHTML = "";
+        (data.endpoints_found || []).forEach(u => {
+          urlsList.innerHTML += `<li><code>${u.file}</code>: ${u.match}</li>`;
+        });
+      } catch (err) {
+        status.textContent = "Network/Server Error: " + err.message;
+      }
+    }
+  </script>
+  <script src="appforge-bridge.js"></script>
+</body>
+</html>
