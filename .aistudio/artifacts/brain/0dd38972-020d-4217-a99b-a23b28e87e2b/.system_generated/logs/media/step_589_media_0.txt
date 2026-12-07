@@ -1,0 +1,195 @@
+using System.Collections.Generic;
+using UnityEngine;
+
+namespace EightBall.Gameplay
+{
+    public static class ShotPrediction
+    {
+        private const int MaxSteps = 400;
+        private const float MaxPathDistance = 15f;
+        private const float MaxPostContactDistance = TableLayout.BallDiameter * 5f;
+        private const float VertexSpacing = TableLayout.BallDiameter * 0.4f;
+        private const float CastRadiusScale = 0.999f;
+        private const float MinimumStepDistance = 0.0005f;
+
+        private static readonly RaycastHit2D[] Hits = new RaycastHit2D[8];
+        private static readonly ContactFilter2D CastFilter = new ContactFilter2D { useTriggers = false };
+        private static readonly ContactFilter2D PocketFilter = new ContactFilter2D { useTriggers = true };
+        private static readonly Collider2D[] PocketOverlaps = new Collider2D[4];
+
+        public readonly struct Request
+        {
+            public readonly Vector2 Origin;
+            public readonly Vector2 Direction;
+            public readonly float Speed;
+            public readonly Vector2 Spin;
+            public readonly float Damping;
+            public readonly Collider2D CueBallCollider;
+
+            public Request(Vector2 origin, Vector2 direction, float speed, Vector2 spin, float damping, Collider2D cueBallCollider)
+            {
+                Origin = origin;
+                Direction = direction;
+                Speed = speed;
+                Spin = spin;
+                Damping = damping;
+                CueBallCollider = cueBallCollider;
+            }
+        }
+
+        public readonly struct Result
+        {
+            public readonly bool HasContact;
+            public readonly Vector2 ContactPoint;
+            public readonly Ball StruckBall;
+            public readonly Vector2 StruckBallDirection;
+
+            public Result(bool hasContact, Vector2 contactPoint, Ball struckBall, Vector2 struckBallDirection)
+            {
+                HasContact = hasContact;
+                ContactPoint = contactPoint;
+                StruckBall = struckBall;
+                StruckBallDirection = struckBallDirection;
+            }
+        }
+
+        public static Result Predict(in Request request, List<Vector3> approachPath, List<Vector3> cueAfterPath)
+        {
+            approachPath.Clear();
+            cueAfterPath.Clear();
+
+            Vector2 position = request.Origin;
+            Vector2 velocity = request.Direction.normalized * request.Speed;
+            Vector2 spin = request.Spin;
+            float stepTime = Time.fixedDeltaTime;
+            Collider2D lastContactCollider = null;
+
+            var result = new Result(false, position, null, Vector2.zero);
+            bool contacted = false;
+            float postContactDistance = 0f;
+            float pathDistance = 0f;
+
+            approachPath.Add(position);
+
+            for (int step = 0; step < MaxSteps; step++)
+            {
+                float speed = velocity.magnitude;
+                float distance = speed * stepTime;
+                if (distance < MinimumStepDistance) break;
+
+                RaycastHit2D hit = CastAhead(position, velocity / speed, distance, request.CueBallCollider, lastContactCollider);
+                if (hit.collider != null)
+                {
+                    Ball struckBall = contacted ? null : hit.collider.GetComponent<Ball>();
+                    position = hit.centroid;
+
+                    if (struckBall == null)
+                    {
+                        AddVertex(contacted ? cueAfterPath : approachPath, position, true);
+
+                        Cushion cushion = contacted ? null : hit.collider.GetComponent<Cushion>();
+                        if (cushion == null)
+                        {
+                            if (!contacted) result = new Result(true, position, null, Vector2.zero);
+                            break;
+                        }
+
+                        result = new Result(true, position, null, Vector2.zero);
+                        cueAfterPath.Add(position);
+                        contacted = true;
+                        lastContactCollider = hit.collider;
+
+                        float normalRetention = NormalRetention(cushion, hit.collider, request.CueBallCollider);
+                        velocity = SpinModel.CushionReflect(velocity, hit.normal, normalRetention, cushion.SlideRetention);
+                        velocity = SpinModel.CushionRebound(velocity, spin.x);
+                        spin = new Vector2(spin.x * SpinModel.CushionSpinRetained, spin.y);
+                        continue;
+                    }
+
+                    AddVertex(approachPath, position, true);
+                    cueAfterPath.Add(position);
+                    contacted = true;
+                    lastContactCollider = hit.collider;
+
+                    Vector2 lineOfCentres = (Vector2)struckBall.transform.position - position;
+                    result = new Result(true, position, struckBall, lineOfCentres.normalized);
+
+                    velocity = SpinModel.ContactVelocity(velocity, lineOfCentres, spin.y);
+                    spin = new Vector2(spin.x, 0f);
+                    continue;
+                }
+
+                position += velocity * stepTime;
+
+                if (IsInPocketCapture(position))
+                {
+                    AddVertex(contacted ? cueAfterPath : approachPath, position, true);
+                    if (!contacted) result = new Result(true, position, null, Vector2.zero);
+                    break;
+                }
+
+                AddVertex(contacted ? cueAfterPath : approachPath, position, false);
+
+                pathDistance += distance;
+                if (pathDistance >= MaxPathDistance) break;
+
+                if (contacted)
+                {
+                    postContactDistance += distance;
+                    if (postContactDistance >= MaxPostContactDistance) break;
+                }
+
+                velocity += SpinModel.Curve(velocity, spin.x, stepTime);
+                velocity /= 1f + request.Damping * stepTime;
+                spin = SpinModel.Decay(spin, stepTime);
+            }
+
+            AddVertex(contacted ? cueAfterPath : approachPath, position, true);
+            return result;
+        }
+
+        private static float NormalRetention(Cushion cushion, Collider2D railCollider, Collider2D cueBallCollider)
+        {
+            float restitution = railCollider.bounciness;
+            if (cueBallCollider != null) restitution = Mathf.Max(restitution, cueBallCollider.bounciness);
+            return restitution * cushion.ReboundRetention;
+        }
+
+        private static RaycastHit2D CastAhead(Vector2 origin, Vector2 direction, float distance, Collider2D ignored, Collider2D alsoIgnored)
+        {
+            int hitCount = Physics2D.CircleCast(origin, TableLayout.BallRadius * CastRadiusScale, direction, CastFilter, Hits, distance);
+
+            RaycastHit2D nearest = default;
+            for (int i = 0; i < hitCount; i++)
+            {
+                Collider2D collider = Hits[i].collider;
+                if (collider == null || collider == ignored || collider == alsoIgnored) continue;
+                if (nearest.collider == null || Hits[i].distance < nearest.distance) nearest = Hits[i];
+            }
+            return nearest;
+        }
+
+        private static bool IsInPocketCapture(Vector2 position)
+        {
+            int count = Physics2D.OverlapCircle(position, TableLayout.BallRadius * 0.5f, PocketFilter, PocketOverlaps);
+            for (int i = 0; i < count; i++)
+            {
+                if (PocketOverlaps[i].GetComponent<Pocket>() == null) continue;
+                Vector2 offset = position - (Vector2)PocketOverlaps[i].transform.position;
+                if (offset.sqrMagnitude <= TableLayout.PocketRadius * TableLayout.PocketRadius) return true;
+            }
+            return false;
+        }
+
+        private static void AddVertex(List<Vector3> path, Vector2 point, bool force)
+        {
+            if (path.Count > 0)
+            {
+                float spacingSqr = ((Vector2)path[path.Count - 1] - point).sqrMagnitude;
+                float threshold = force ? MinimumStepDistance : VertexSpacing;
+                if (spacingSqr < threshold * threshold) return;
+            }
+            path.Add(point);
+        }
+    }
+}
