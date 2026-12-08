@@ -1,0 +1,76 @@
+{
+  "project_info": {
+    "project_number": "799679881919",
+    "project_id": "project-0a3b434d-2b1f-41d7-b88",
+    "storage_bucket": "project-0a3b434d-2b1f-41d7-b88.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:799679881919:android:abb0e90b4e4efee9191c0a",
+        "android_client_info": {
+          "package_name": "Com.chatgpt.name"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "799679881919-fh3kut1c42mivdi1ehn4bqrc9aunjsrf.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBZhNgmBDjEYD7VAJP-lhGhdbjn-udnUz8"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "799679881919-d3jgdd3mlf43plvo1iffmarmkuql9bj6.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:799679881919:android:83b59c91dddfa839191c0a",
+        "android_client_info": {
+          "package_name": "com.example.poolaimassist"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "799679881919-0e56cgibdo23hm500urnics0i5ano18c.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.example.poolaimassist",
+            "certificate_hash": "1fb68944ab29e25ba6b8715568bd4fb5dfec7eb4"
+          }
+        },
+        {
+          "client_id": "799679881919-fh3kut1c42mivdi1ehn4bqrc9aunjsrf.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBZhNgmBDjEYD7VAJP-lhGhdbjn-udnUz8"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "799679881919-d3jgdd3mlf43plvo1iffmarmkuql9bj6.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
