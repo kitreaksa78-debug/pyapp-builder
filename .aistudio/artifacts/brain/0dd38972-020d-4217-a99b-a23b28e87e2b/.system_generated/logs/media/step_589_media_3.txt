@@ -1,0 +1,49 @@
+using EightBall.Audio;
+using UnityEngine;
+
+namespace EightBall.Gameplay
+{
+    [RequireComponent(typeof(Collider2D))]
+    public class Cushion : MonoBehaviour
+    {
+        [SerializeField, Range(0f, 1f)] private float _reboundRetention = 0.8f;
+        [SerializeField, Range(0f, 1f)] private float _slideRetention = 0.95f;
+
+        public float ReboundRetention => _reboundRetention;
+        public float SlideRetention => _slideRetention;
+
+        private const float MinImpactSpeed = 0.5f;
+        private const float MaxImpactSpeed = 10f;
+
+        private void OnCollisionEnter2D(Collision2D collision)
+        {
+            Rigidbody2D body = collision.rigidbody;
+            if (body == null || collision.contactCount == 0) return;
+
+            Vector2 velocity = body.linearVelocity;
+            Vector2 outward = collision.GetContact(0).normal;
+
+            float reboundSpeed = Vector2.Dot(velocity, outward);
+            if (reboundSpeed < 0f)
+            {
+                outward = -outward;
+                reboundSpeed = -reboundSpeed;
+            }
+
+            Vector2 slide = velocity - outward * reboundSpeed;
+            Vector2 rebound = slide * _slideRetention + outward * (reboundSpeed * _reboundRetention);
+
+            var cueBallSpin = collision.collider.GetComponent<CueBallSpin>();
+            if (cueBallSpin != null)
+            {
+                rebound = SpinModel.CushionRebound(rebound, cueBallSpin.SideSpin);
+                cueBallSpin.SpendOnCushion();
+            }
+
+            body.linearVelocity = rebound;
+
+            float volume = Mathf.Clamp01((reboundSpeed - MinImpactSpeed) / (MaxImpactSpeed - MinImpactSpeed));
+            if (volume > 0f) SfxManager.Play("CushionCollision", volume);
+        }
+    }
+}
