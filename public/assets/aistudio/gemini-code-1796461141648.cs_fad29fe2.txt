@@ -1,0 +1,55 @@
+using UnityEngine;
+
+namespace EightBall.Gameplay
+{
+    public static class SpinModel
+    {
+        public const float ContactStrength = 0.45f;
+        public const float CurveRate = 0.2f;
+        public const float CushionKick = 0.35f;
+        public const float CushionSpinRetained = 0.4f;
+        public const float DecayRate = 1.4f;
+        private const float MinimumSpeedSqr = 0.0001f;
+
+        public static Vector2 ContactVelocity(Vector2 incomingVelocity, Vector2 lineOfCentres, float topSpin)
+        {
+            if (lineOfCentres.sqrMagnitude < MinimumSpeedSqr) return incomingVelocity;
+
+            Vector2 centres = lineOfCentres.normalized;
+            float transferred = Vector2.Dot(incomingVelocity, centres);
+            Vector2 tangent = incomingVelocity - centres * transferred;
+
+            return tangent + centres * (topSpin * ContactStrength * Mathf.Abs(transferred));
+        }
+
+        public static Vector2 Curve(Vector2 velocity, float sideSpin, float deltaTime)
+        {
+            if (sideSpin == 0f || velocity.sqrMagnitude < MinimumSpeedSqr) return Vector2.zero;
+            return RightOf(velocity) * (sideSpin * CurveRate * velocity.magnitude * deltaTime);
+        }
+
+        public static Vector2 CushionReflect(Vector2 incomingVelocity, Vector2 normal, float normalRetention, float slideRetention)
+        {
+            Vector2 intoRail = normal * Vector2.Dot(incomingVelocity, normal);
+            Vector2 alongRail = incomingVelocity - intoRail;
+            return alongRail * slideRetention - intoRail * normalRetention;
+        }
+
+        public static Vector2 CushionRebound(Vector2 reboundVelocity, float sideSpin)
+        {
+            if (sideSpin == 0f || reboundVelocity.sqrMagnitude < MinimumSpeedSqr) return reboundVelocity;
+
+            float speed = reboundVelocity.magnitude;
+            Vector2 kicked = reboundVelocity + RightOf(reboundVelocity) * (sideSpin * CushionKick * speed);
+            return kicked.normalized * speed;
+        }
+
+        public static Vector2 Decay(Vector2 spin, float deltaTime) => spin * Mathf.Exp(-DecayRate * deltaTime);
+
+        private static Vector2 RightOf(Vector2 velocity)
+        {
+            Vector2 direction = velocity.normalized;
+            return new Vector2(direction.y, -direction.x);
+        }
+    }
+}
