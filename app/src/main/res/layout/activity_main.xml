@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#050505">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:gravity="center"
+        android:padding="20dp">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="UMBRA POOL GOD v2.0"
+            android:textColor="#00FF00"
+            android:textSize="28sp"
+            android:textStyle="bold"
+            android:layout_marginBottom="30dp" />
+
+        <EditText
+            android:id="@+id/edit_package"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:hint="Game package name"
+            android:textColor="#FFFFFF"
+            android:textColorHint="#888888"
+            android:inputType="text"
+            android:singleLine="true"
+            android:layout_marginBottom="20dp" />
+
+        <Button android:id="@+id/btn_hack" android:layout_width="match_parent" android:layout_height="60dp"
+            android:text="LONG LINE" android:backgroundTint="#1A1A1A" android:textColor="#00FF00"
+            android:layout_marginBottom="15dp" />
+
+        <Button android:id="@+id/btn_restore" android:layout_width="match_parent" android:layout_height="60dp"
+            android:text="RESTORE ORIGINAL" android:backgroundTint="#1A1A1A" android:textColor="#00FFFF" />
+
+        <TextView
+            android:id="@+id/status_text"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Status: idle"
+            android:textColor="#FFFFFF"
+            android:layout_marginTop="30dp" />
+    </LinearLayout>
+</ScrollView>
