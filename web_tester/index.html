@@ -1,0 +1,1704 @@
+<!DOCTYPE html>
+<html lang="km">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>8 Ball Pool — Photo Upload &amp; White Line Aim Tester</title>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+Khmer:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    :root { color-scheme: dark; }
+    body {
+      font-family: 'Inter', 'Noto Sans Khmer', system-ui, -apple-system, sans-serif;
+      background-color: #0b0f17;
+      color: #e5e7eb;
+    }
+    .canvas-checker {
+      background-color: #111827;
+      background-image:
+        linear-gradient(45deg, #1a2232 25%, transparent 25%),
+        linear-gradient(-45deg, #1a2232 25%, transparent 25%),
+        linear-gradient(45deg, transparent 75%, #1a2232 75%),
+        linear-gradient(-45deg, transparent 75%, #1a2232 75%);
+      background-size: 20px 20px;
+      background-position: 0 0, 0 10px, 10px -10px, -10px 0px;
+    }
+    input[type="range"] { accent-color: #10b981; }
+    .code-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
+    .code-scroll::-webkit-scrollbar-thumb { background: #334155; border-radius: 3px; }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col">
+
+  <!-- Header -->
+  <header class="sticky top-0 z-30 border-b border-slate-800/80 bg-slate-950/90 backdrop-blur">
+    <div class="max-w-7xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-3 min-w-0">
+        <div class="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0">
+          <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="9"></circle>
+            <circle cx="12" cy="12" r="3.5"></circle>
+            <line x1="12" y1="3" x2="12" y2="6.5"></line>
+            <line x1="12" y1="17.5" x2="12" y2="21"></line>
+          </svg>
+        </div>
+        <div class="min-w-0">
+          <h1 class="text-sm sm:text-base font-semibold text-white truncate">
+            8 Ball Pool — White Line &amp; Photo CV Tester
+          </h1>
+          <p class="text-xs text-slate-400 truncate">
+            ស្គាល់បន្ទាត់សរក្នុង Game (White Guideline + Ghost Ball + Impact Stub) និងគូសខ្សែគន្លងពេញលេញ
+          </p>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-2">
+        <button id="btnDemo" type="button"
+          class="px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 transition flex items-center gap-1.5 cursor-pointer">
+          <svg class="w-3.5 h-3.5 text-emerald-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <polygon points="5 3 19 12 5 21 5 3"></polygon>
+          </svg>
+          ផ្ទុករូបសាកល្បង
+        </button>
+
+        <label for="fileInput"
+          class="px-3 py-1.5 rounded-lg text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white transition flex items-center gap-1.5 cursor-pointer">
+          <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+            <polyline points="17 8 12 3 7 8"></polyline>
+            <line x1="12" y1="3" x2="12" y2="15"></line>
+          </svg>
+          Upload Photo
+        </label>
+        <input id="fileInput" type="file" accept="image/*" class="hidden" />
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Workspace -->
+  <main class="flex-1 max-w-7xl w-full mx-auto px-4 py-4 grid grid-cols-1 lg:grid-cols-12 gap-4">
+
+    <!-- Left: Canvas Stage -->
+    <section class="lg:col-span-8 flex flex-col gap-3 min-w-0">
+
+      <!-- Mode Toolbar -->
+      <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-2 flex flex-wrap items-center justify-between gap-2">
+        <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Interaction mode">
+          <button data-mode="aim" type="button"
+            class="mode-btn px-2.5 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer bg-emerald-600 text-white">
+            Aim / Drag
+          </button>
+          <button data-mode="cue" type="button"
+            class="mode-btn px-2.5 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer bg-slate-800 text-slate-300 hover:bg-slate-700">
+            ដាក់បាល់ស (Cue)
+          </button>
+          <button data-mode="b1" type="button"
+            class="mode-btn px-2.5 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer bg-slate-800 text-slate-300 hover:bg-slate-700">
+            ដាក់ Ball 1
+          </button>
+          <button data-mode="b2" type="button"
+            class="mode-btn px-2.5 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer bg-slate-800 text-slate-300 hover:bg-slate-700">
+            ដាក់ Ball 2 (Combo)
+          </button>
+        </div>
+
+        <div class="flex items-center gap-2">
+          <button id="btnAutoDetect" type="button"
+            class="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/40 text-sky-300 transition cursor-pointer flex items-center gap-1.5">
+            <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="11" cy="11" r="8"></circle>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
+            Auto-Detect
+          </button>
+          <button id="btnViewToggle" type="button"
+            class="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 transition cursor-pointer">
+            Overlay: ស្អាត (Clean)
+          </button>
+        </div>
+      </div>
+
+      <!-- Canvas Drop Zone -->
+      <div id="dropZone"
+        class="relative rounded-xl border border-slate-800 canvas-checker overflow-hidden flex items-center justify-center min-h-[300px] sm:min-h-[400px] transition">
+        <canvas id="stageCanvas" class="max-w-full w-full h-auto block touch-none select-none"></canvas>
+
+        <!-- Drag overlay hint -->
+        <div id="dragOverlay"
+          class="hidden absolute inset-0 bg-emerald-950/75 border-2 border-dashed border-emerald-400 rounded-xl flex items-center justify-center pointer-events-none">
+          <p class="text-sm font-semibold text-emerald-200">ទម្លាក់រូបភាព 8 Ball Pool នៅទីនេះ</p>
+        </div>
+      </div>
+
+      <!-- Compact Legend & Quick Stats -->
+      <div class="bg-slate-900/90 border border-slate-800 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+        <div class="flex flex-wrap items-center gap-4">
+          <span class="flex items-center gap-1.5 text-slate-200">
+            <span class="inline-block w-5 h-0.5 bg-white"></span>
+            Cue Path &amp; Ghost Ball
+          </span>
+          <span class="flex items-center gap-1.5 text-yellow-300">
+            <span class="inline-block w-5 h-0.5 bg-yellow-400"></span>
+            Ball 1 Path
+          </span>
+          <span class="flex items-center gap-1.5 text-red-400">
+            <span class="inline-block w-5 h-0.5 bg-red-500"></span>
+            Ball 2 (Combo) Path
+          </span>
+        </div>
+        <div id="statusBadge" class="text-slate-400 font-mono text-[11px]">
+          Ready
+        </div>
+      </div>
+
+      <!-- Coordinate Readout & Code Export -->
+      <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-3.5 flex flex-col gap-2.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <h2 class="text-xs font-semibold text-slate-200 uppercase tracking-wider">Export Parameters / White Line</h2>
+            <div class="flex rounded-lg overflow-hidden border border-slate-700 text-[11px]">
+              <button data-export="json" type="button" class="export-tab px-2.5 py-1 bg-slate-700 text-white font-medium cursor-pointer">JSON</button>
+              <button data-export="python" type="button" class="export-tab px-2.5 py-1 bg-slate-900 text-slate-400 hover:text-white cursor-pointer">Python (OpenCV)</button>
+              <button data-export="kotlin" type="button" class="export-tab px-2.5 py-1 bg-slate-900 text-slate-400 hover:text-white cursor-pointer">Kotlin</button>
+            </div>
+          </div>
+          <button id="btnCopy" type="button"
+            class="px-2.5 py-1 rounded-lg text-xs font-medium bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 transition cursor-pointer">
+            Copy Code
+          </button>
+        </div>
+        <pre id="codeOutput" class="code-scroll bg-slate-950 border border-slate-800 rounded-lg p-3 text-[11px] leading-relaxed text-emerald-200 overflow-x-auto max-h-56 font-mono"></pre>
+      </div>
+    </section>
+
+    <!-- Right: Detection & Calibration Sidebar -->
+    <aside class="lg:col-span-4 flex flex-col gap-3 min-w-0">
+
+      <!-- White Line Detection Status (NEW) -->
+      <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-3.5">
+        <h2 class="text-xs font-semibold text-slate-200 uppercase tracking-wider mb-2.5">
+          ស្ថានភាពបន្ទាត់សរ (In-Game White Line)
+        </h2>
+        <div class="grid grid-cols-2 gap-2 text-xs">
+          <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2.5">
+            <div class="text-slate-400 text-[11px]">Main Line Lock</div>
+            <div id="statLineLock" class="font-mono font-semibold text-emerald-400 mt-0.5">—</div>
+          </div>
+          <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2.5">
+            <div class="text-slate-400 text-[11px]">Impact Stub (ប៉ះបាល់)</div>
+            <div id="statStubLock" class="font-mono font-semibold text-yellow-300 mt-0.5">—</div>
+          </div>
+          <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2.5">
+            <div class="text-slate-400 text-[11px]">Cue Angle</div>
+            <div id="statCueAngle" class="font-mono font-semibold text-white mt-0.5">—</div>
+          </div>
+          <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2.5">
+            <div class="text-slate-400 text-[11px]">Ball 1 Angle</div>
+            <div id="statB1Angle" class="font-mono font-semibold text-yellow-300 mt-0.5">—</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Detection Summary -->
+      <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-3.5">
+        <h2 class="text-xs font-semibold text-slate-200 uppercase tracking-wider mb-2.5">លទ្ធផលស្គាល់រូប (Detection Status)</h2>
+        <div class="grid grid-cols-2 gap-2 text-xs">
+          <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2.5">
+            <div class="text-slate-400 text-[11px]">Resolution</div>
+            <div id="statRes" class="font-mono font-semibold text-white mt-0.5">—</div>
+          </div>
+          <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2.5">
+            <div class="text-slate-400 text-[11px]">Detected Balls</div>
+            <div id="statBalls" class="font-mono font-semibold text-emerald-400 mt-0.5">0</div>
+          </div>
+          <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2.5">
+            <div class="text-slate-400 text-[11px]">Felt Confidence</div>
+            <div id="statFelt" class="font-mono font-semibold text-sky-400 mt-0.5">—</div>
+          </div>
+          <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2.5">
+            <div class="text-slate-400 text-[11px]">Combo Hit</div>
+            <div id="statCombo" class="font-mono font-semibold text-amber-300 mt-0.5">No</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- CV Tuning Controls -->
+      <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-3.5 flex flex-col gap-3">
+        <div class="flex items-center justify-between">
+          <h2 class="text-xs font-semibold text-slate-200 uppercase tracking-wider">CV Thresholds (កំណត់ការស្គាល់)</h2>
+          <button id="btnResetParams" type="button" class="text-[11px] text-slate-400 hover:text-emerald-400 cursor-pointer">
+            Reset
+          </button>
+        </div>
+
+        <label class="flex flex-col gap-1 text-xs">
+          <div class="flex justify-between">
+            <span class="text-slate-300">Ball Radius (px)</span>
+            <span id="valRadius" class="font-mono text-emerald-400">12.5</span>
+          </div>
+          <input id="inpRadius" type="range" min="6" max="42" step="0.5" value="12.5" />
+        </label>
+
+        <label class="flex flex-col gap-1 text-xs">
+          <div class="flex justify-between">
+            <span class="text-slate-300">White Line Brightness (Lum)</span>
+            <span id="valWhite" class="font-mono text-emerald-400">200</span>
+          </div>
+          <input id="inpWhite" type="range" min="150" max="245" step="1" value="200" />
+        </label>
+
+        <label class="flex flex-col gap-1 text-xs">
+          <div class="flex justify-between">
+            <span class="text-slate-300">Line Dark Outline Max (Lum)</span>
+            <span id="valOutline" class="font-mono text-emerald-400">90</span>
+          </div>
+          <input id="inpOutline" type="range" min="35" max="140" step="1" value="90" />
+        </label>
+
+        <label class="flex flex-col gap-1 text-xs">
+          <div class="flex justify-between">
+            <span class="text-slate-300">Felt Hue Tolerance (±deg)</span>
+            <span id="valHueTol" class="font-mono text-emerald-400">26</span>
+          </div>
+          <input id="inpHueTol" type="range" min="8" max="60" step="1" value="26" />
+        </label>
+
+        <label class="flex flex-col gap-1 text-xs">
+          <div class="flex justify-between">
+            <span class="text-slate-300">Min Ball Sat (HSV)</span>
+            <span id="valSat" class="font-mono text-emerald-400">32</span>
+          </div>
+          <input id="inpSat" type="range" min="10" max="90" step="1" value="32" />
+        </label>
+
+        <label class="flex flex-col gap-1 text-xs">
+          <div class="flex justify-between">
+            <span class="text-slate-300">Line Thickness (px)</span>
+            <span id="valLineWidth" class="font-mono text-emerald-400">1.5</span>
+          </div>
+          <input id="inpLineWidth" type="range" min="1" max="4" step="0.25" value="1.5" />
+        </label>
+
+        <label class="flex flex-col gap-1 text-xs">
+          <div class="flex justify-between">
+            <span class="text-slate-300">Max Rail Bounces</span>
+            <span id="valBounces" class="font-mono text-emerald-400">2</span>
+          </div>
+          <input id="inpBounces" type="range" min="0" max="4" step="1" value="2" />
+        </label>
+
+        <div class="pt-1 border-t border-slate-800 flex flex-col gap-2 text-xs">
+          <label class="flex items-center justify-between cursor-pointer">
+            <span class="text-slate-200 font-medium">ចាប់បន្ទាត់សរក្នុង Game (Lock)</span>
+            <input id="chkLockLine" type="checkbox" checked class="accent-emerald-500 w-4 h-4" />
+          </label>
+          <label class="flex items-center justify-between cursor-pointer">
+            <span class="text-slate-300">Auto-assign nearest Ball 1 / Ball 2</span>
+            <input id="chkAutoAssign" type="checkbox" checked class="accent-emerald-500 w-4 h-4" />
+          </label>
+          <label class="flex items-center justify-between cursor-pointer">
+            <span class="text-slate-300">Show detected debug markers</span>
+            <input id="chkShowDots" type="checkbox" class="accent-emerald-500 w-4 h-4" />
+          </label>
+        </div>
+      </div>
+
+      <!-- Table Bounds Quick Check -->
+      <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-3.5 flex flex-col gap-2 text-xs">
+        <h2 class="text-xs font-semibold text-slate-200 uppercase tracking-wider">Table Bounds &amp; Points</h2>
+        <div class="grid grid-cols-2 gap-2 font-mono text-[11px] text-slate-300">
+          <div class="bg-slate-950/70 border border-slate-800 rounded-lg px-2.5 py-1.5">
+            L/T: <span id="boundLT" class="text-white">—</span>
+          </div>
+          <div class="bg-slate-950/70 border border-slate-800 rounded-lg px-2.5 py-1.5">
+            R/B: <span id="boundRB" class="text-white">—</span>
+          </div>
+        </div>
+        <div class="grid grid-cols-2 gap-1.5 text-[11px] font-mono pt-1">
+          <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">
+            <div class="text-slate-400">Cue</div>
+            <div id="posCue" class="text-white truncate">—</div>
+          </div>
+          <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">
+            <div class="text-cyan-300/90">Ghost</div>
+            <div id="posGhost" class="text-cyan-200 truncate">—</div>
+          </div>
+          <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">
+            <div class="text-yellow-300/90">Ball 1</div>
+            <div id="posB1" class="text-yellow-200 truncate">—</div>
+          </div>
+          <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">
+            <div class="text-red-400/90">Ball 2</div>
+            <div id="posB2" class="text-red-300 truncate">—</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Usage Tip -->
+      <div class="bg-emerald-950/25 border border-emerald-800/40 rounded-xl p-3 text-xs text-emerald-100/90 leading-relaxed">
+        <strong>វិធីស្គាល់បន្ទាត់សរ 100%:</strong> វេបសាយប្រើ <em>Dark-Border Sandwich Mask</em> (ភីកសែលសរ មានស៊ុមខ្មៅសងខាង 1–4px) នៅកម្រិត Full Resolution ដើម្បីច្រោះយកតែបន្ទាត់តម្រង់ <strong>Ghost Ball</strong> និង <strong>បន្ទាត់ពេលប៉ះបាល់</strong> ដោយមិនច្រឡំជាមួយ Cue Stick ឬ Logo តុឡើយ។ ចុចប៊ូតុង <em>Overlay</em> ប្ដូរទៅ <strong>Line Mask</strong> ដើម្បីពិនិត្យភីកសែលដែលវាចាប់បាន។
+      </div>
+    </aside>
+  </main>
+
+  <!-- Toast -->
+  <div id="toast"
+    class="fixed bottom-4 right-4 z-50 px-4 py-2.5 rounded-xl bg-slate-900 border border-emerald-500/50 text-xs font-medium text-emerald-200 shadow-xl opacity-0 translate-y-2 pointer-events-none transition-all duration-200">
+  </div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      const state = {
+        imgCanvas: document.createElement('canvas'),
+        maskCanvas: document.createElement('canvas'),
+        lineMaskCanvas: document.createElement('canvas'),
+        imgW: 1024,
+        imgH: 460,
+        table: { left: 196, top: 86, right: 842, bottom: 426 },
+        feltHue: 194,
+        feltConfidence: 0,
+        detectedBalls: [],
+        // In-game white line detection result
+        whiteLine: {
+          found: false,
+          sandwichCount: 0,
+          mainInliers: 0,
+          stubInliers: 0,
+          cueStart: null,
+          cueEnd: null,
+          mainDir: null,       // unit vector {x,y}
+          mainAngleDeg: null,
+          ghost: null,         // {x,y}
+          ghostRadius: null,
+          stubFound: false,
+          stubStart: null,
+          stubEnd: null,
+          stubDir: null,       // unit vector {x,y}
+          stubAngleDeg: null,
+          deflectDir: null     // optional perpendicular stub
+        },
+        cue: { x: 463, y: 170 },
+        aimTarget: { x: 632, y: 142 },
+        b1: { x: 651, y: 142 },
+        b2: { x: 760, y: 142 },
+        hasB2: false,
+        comboHit: false,
+        cueAngleOut: null,
+        b1AngleOut: null,
+        mode: 'aim',
+        viewMode: 'clean', // 'clean' | 'lineMask' | 'ballMask'
+        exportTab: 'json',
+        dragging: null,
+        params: {
+          ballRadius: 12.5,
+          whiteThresh: 200,
+          outlineThresh: 90,
+          hueTol: 26,
+          minSat: 32,
+          lineWidth: 1.5,
+          maxBounces: 2,
+          lockWhiteLine: true,
+          autoAssign: true,
+          showDots: false
+        }
+      };
+
+      const stageCanvas = document.getElementById('stageCanvas');
+      const stageCtx = stageCanvas.getContext('2d');
+      const dropZone = document.getElementById('dropZone');
+      const dragOverlay = document.getElementById('dragOverlay');
+      const fileInput = document.getElementById('fileInput');
+      const codeOutput = document.getElementById('codeOutput');
+      const toastEl = document.getElementById('toast');
+
+      let toastTimer = null;
+      function showToast(msg) {
+        toastEl.textContent = msg;
+        toastEl.classList.remove('opacity-0', 'translate-y-2');
+        toastEl.classList.add('opacity-100', 'translate-y-0');
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => {
+          toastEl.classList.remove('opacity-100', 'translate-y-0');
+          toastEl.classList.add('opacity-0', 'translate-y-2');
+        }, 2400);
+      }
+
+      function rgbToHsv(r, g, b) {
+        const max = Math.max(r, g, b);
+        const min = Math.min(r, g, b);
+        const d = max - min;
+        let h = 0;
+        if (d !== 0) {
+          if (max === r) h = ((g - b) / d) % 6;
+          else if (max === g) h = (b - r) / d + 2;
+          else h = (r - g) / d + 4;
+          h *= 60;
+          if (h < 0) h += 360;
+        }
+        const s = max === 0 ? 0 : (d / max) * 100;
+        return [h, s, max];
+      }
+
+      function hueDiff(a, b) {
+        const d = Math.abs(a - b) % 360;
+        return d > 180 ? 360 - d : d;
+      }
+
+      function dist(a, b) {
+        return Math.hypot(a.x - b.x, a.y - b.y);
+      }
+
+      function roundRect(ctx, x, y, w, h, r) {
+        ctx.beginPath();
+        ctx.moveTo(x + r, y);
+        ctx.arcTo(x + w, y, x + w, y + h, r);
+        ctx.arcTo(x + w, y + h, x, y + h, r);
+        ctx.arcTo(x, y + h, x, y, r);
+        ctx.arcTo(x, y, x + w, y, r);
+        ctx.closePath();
+      }
+
+      // Deterministic pseudo-random for stable RANSAC
+      function mulberry32(seed) {
+        let a = seed >>> 0;
+        return function () {
+          a |= 0; a = (a + 0x6D2B79F5) | 0;
+          let t = Math.imul(a ^ (a >>> 15), 1 | a);
+          t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+          return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+        };
+      }
+
+      // Fit 2D line via PCA on array of {x,y}
+      function pcaLine(pts) {
+        let mx = 0, my = 0;
+        for (let i = 0; i < pts.length; i++) { mx += pts[i].x; my += pts[i].y; }
+        mx /= pts.length; my /= pts.length;
+        let sxx = 0, syy = 0, sxy = 0;
+        for (let i = 0; i < pts.length; i++) {
+          const dx = pts[i].x - mx;
+          const dy = pts[i].y - my;
+          sxx += dx * dx; syy += dy * dy; sxy += dx * dy;
+        }
+        const theta = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+        return { mx, my, dx: Math.cos(theta), dy: Math.sin(theta) };
+      }
+
+      // Generate a realistic Blue 8 Ball Pool Table WITH the in-game white aiming line, ghost ball ring, and impact stub!
+      function loadDemoTable() {
+        const w = 1024;
+        const h = 460;
+        state.imgW = w;
+        state.imgH = h;
+        state.imgCanvas.width = w;
+        state.imgCanvas.height = h;
+        const ctx = state.imgCanvas.getContext('2d');
+
+        // Dark arena bg
+        ctx.fillStyle = '#0c1a30';
+        ctx.fillRect(0, 0, w, h);
+
+        // Outer wood frame
+        ctx.fillStyle = '#6b1d14';
+        roundRect(ctx, 178, 72, 696, 376, 18);
+        ctx.fill();
+
+        // Blue felt
+        const tx = 200, ty = 92, tw = 652, th = 336;
+        const feltGrad = ctx.createRadialGradient(tx + tw / 2, ty + th / 2, 30, tx + tw / 2, ty + th / 2, tw * 0.6);
+        feltGrad.addColorStop(0, '#5fb7d6');
+        feltGrad.addColorStop(1, '#267899');
+        ctx.fillStyle = feltGrad;
+        ctx.fillRect(tx, ty, tw, th);
+
+        // Subtle head string
+        ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(tx + 178, ty);
+        ctx.lineTo(tx + 178, ty + th);
+        ctx.stroke();
+
+        // Pockets
+        ctx.fillStyle = '#05080f';
+        for (const [px, py] of [
+          [tx + 2, ty + 2], [tx + tw / 2, ty - 2], [tx + tw - 2, ty + 2],
+          [tx + 2, ty + th - 2], [tx + tw / 2, ty + th + 2], [tx + tw - 2, ty + th - 2]
+        ]) {
+          ctx.beginPath();
+          ctx.arc(px, py, 20, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // Demo cue ball & green ball #6
+        const r = 12;
+        const cue = { x: 463, y: 170 };
+        const b1 = { x: 650, y: 142 };
+        const b1DirX = 1, b1DirY = 0; // straight right impact
+        const ghost = { x: b1.x - b1DirX * (r * 2), y: b1.y - b1DirY * (r * 2) };
+
+        // Draw balls first
+        const drawBall = (p, color, num) => {
+          ctx.fillStyle = 'rgba(0,0,0,0.3)';
+          ctx.beginPath(); ctx.arc(p.x + 2, p.y + 3, r, 0, Math.PI * 2); ctx.fill();
+          const g = ctx.createRadialGradient(p.x - 4, p.y - 4, 2, p.x, p.y, r);
+          g.addColorStop(0, '#ffffff');
+          g.addColorStop(0.3, color);
+          g.addColorStop(1, color === '#f8fafc' ? '#c8d1db' : '#082012');
+          ctx.fillStyle = g;
+          ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, Math.PI * 2); ctx.fill();
+          if (num) {
+            ctx.fillStyle = '#ffffff';
+            ctx.beginPath(); ctx.arc(p.x, p.y, 5, 0, Math.PI * 2); ctx.fill();
+            ctx.fillStyle = '#0f172a';
+            ctx.font = 'bold 8px Inter, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(num, p.x, p.y + 0.5);
+          }
+        };
+
+        drawBall(cue, '#f8fafc', '');
+        drawBall(b1, '#16a34a', '6');
+
+        // Draw realistic in-game white aiming line WITH dark border sandwich!
+        const drawGameWhiteLine = (x1, y1, x2, y2) => {
+          ctx.lineCap = 'round';
+          ctx.strokeStyle = '#05161f';
+          ctx.lineWidth = 4.6;
+          ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 2.0;
+          ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+        };
+
+        // Main cue line
+        drawGameWhiteLine(cue.x, cue.y, ghost.x, ghost.y);
+
+        // Object ball impact stub (going straight right from Ball 1 outer edge)
+        drawGameWhiteLine(b1.x + r + 2, b1.y, b1.x + r + 48, b1.y);
+
+        // Cue ball deflection stub (perpendicular up)
+        drawGameWhiteLine(ghost.x, ghost.y, ghost.x, ghost.y - 22);
+
+        // Ghost ball white circle with dark outline
+        ctx.strokeStyle = '#05161f';
+        ctx.lineWidth = 4.6;
+        ctx.beginPath(); ctx.arc(ghost.x, ghost.y, r, 0, Math.PI * 2); ctx.stroke();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2.0;
+        ctx.beginPath(); ctx.arc(ghost.x, ghost.y, r, 0, Math.PI * 2); ctx.stroke();
+
+        // Cue stick on left (tests rejection of cue stick!)
+        ctx.strokeStyle = '#1f2937';
+        ctx.lineWidth = 5;
+        ctx.beginPath(); ctx.moveTo(150, 217); ctx.lineTo(443, 173); ctx.stroke();
+        ctx.strokeStyle = '#e5e7eb';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.moveTo(180, 212); ctx.lineTo(438, 174); ctx.stroke();
+
+        state.params.ballRadius = r;
+        document.getElementById('inpRadius').value = String(r);
+        document.getElementById('valRadius').textContent = String(r);
+
+        syncStageSize();
+        runDetection();
+        showToast('ផ្ទុករូបសាកល្បង (មានបន្ទាត់សរក្នុង Game) រួចរាល់');
+      }
+
+      function syncStageSize() {
+        stageCanvas.width = state.imgW;
+        stageCanvas.height = state.imgH;
+        document.getElementById('statRes').textContent = `${state.imgW}×${state.imgH}`;
+      }
+
+      function loadImageFile(file) {
+        if (!file || !file.type.startsWith('image/')) {
+          showToast('សូមជ្រើសរើសឯកសាររូបភាព (PNG, JPG, WEBP)');
+          return;
+        }
+        const reader = new FileReader();
+        reader.onload = function (evt) {
+          const img = new Image();
+          img.onload = function () {
+            const maxDim = 1280;
+            let w = img.naturalWidth;
+            let h = img.naturalHeight;
+            if (w > maxDim || h > maxDim) {
+              const scale = maxDim / Math.max(w, h);
+              w = Math.round(w * scale);
+              h = Math.round(h * scale);
+            }
+            state.imgW = w;
+            state.imgH = h;
+            state.imgCanvas.width = w;
+            state.imgCanvas.height = h;
+            const ctx = state.imgCanvas.getContext('2d');
+            ctx.drawImage(img, 0, 0, w, h);
+
+            // Auto-scale ball radius guess from typical 8BP landscape width
+            const approxR = Math.max(8, Math.min(34, Math.round((w * 0.012) * 2) / 2));
+            state.params.ballRadius = approxR;
+            document.getElementById('inpRadius').value = String(approxR);
+            document.getElementById('valRadius').textContent = String(approxR);
+
+            syncStageSize();
+            runDetection();
+            if (state.whiteLine.found) {
+              showToast(`ចាប់បានបន្ទាត់សរ! Angle: ${state.whiteLine.mainAngleDeg.toFixed(2)}°`);
+            } else {
+              showToast(`Upload ជោគជ័យ: ${file.name} (រកមិនឃើញបន្ទាត់សរ)`);
+            }
+          };
+          img.src = evt.target.result;
+        };
+        reader.readAsDataURL(file);
+      }
+
+      // ──────────────────────────────────────────────────────────────
+      // Full Detection Pipeline:
+      // 1) Felt bounds (blue / green / purple / etc.)
+      // 2) Full-res Ball detection (cue + object balls)
+      // 3) Full-res Dark-Border Sandwich White-Line Detector:
+      //    - Main Cue Line (locked to Cue Ball -> Ghost Ball)
+      //    - Ghost Ball Circle center (sub-pixel ring vote)
+      //    - Object Ball Impact Stub ("បន្ទាត់ពេលប៉ះបាល់")
+      // ──────────────────────────────────────────────────────────────
+      function runDetection() {
+        const w = state.imgW;
+        const h = state.imgH;
+        if (!w || !h) return;
+
+        // Read full-resolution image data once (fast up to 1280px!)
+        const fullCtx = state.imgCanvas.getContext('2d');
+        const fullImg = fullCtx.getImageData(0, 0, w, h);
+        const fd = fullImg.data;
+
+        // Precompute luminance & saturation arrays at full res
+        const total = w * h;
+        const lum = new Float32Array(total);
+        const sat = new Float32Array(total);
+        for (let p = 0; p < total; p++) {
+          const i = p * 4;
+          const r = fd[i], g = fd[i + 1], b = fd[i + 2];
+          lum[p] = 0.299 * r + 0.587 * g + 0.114 * b;
+          const mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
+          const mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
+          sat[p] = mx === 0 ? 0 : ((mx - mn) / mx) * 100;
+        }
+
+        // Step 1: Felt bounds detection (downscaled 480px for speed)
+        const workScale = Math.min(1, 480 / Math.max(w, h));
+        const sw = Math.max(1, Math.round(w * workScale));
+        const sh = Math.max(1, Math.round(h * workScale));
+        const off = document.createElement('canvas');
+        off.width = sw; off.height = sh;
+        const octx = off.getContext('2d');
+        octx.drawImage(state.imgCanvas, 0, 0, sw, sh);
+        const sd = octx.getImageData(0, 0, sw, sh).data;
+
+        const hueBins = new Float32Array(36);
+        const hy0 = Math.floor(sh * 0.24);
+        const hy1 = Math.floor(sh * 0.84);
+        const hx0 = Math.floor(sw * 0.18);
+        const hx1 = Math.floor(sw * 0.82);
+        for (let y = hy0; y < hy1; y += 2) {
+          for (let x = hx0; x < hx1; x += 2) {
+            const idx = (y * sw + x) * 4;
+            const [hue, sVal, vVal] = rgbToHsv(sd[idx], sd[idx + 1], sd[idx + 2]);
+            if (sVal >= 25 && vVal >= 85 && vVal <= 240) {
+              hueBins[Math.min(35, Math.floor(hue / 10))] += 1;
+            }
+          }
+        }
+        let bestBin = 19, bestCount = 0;
+        for (let i = 0; i < 36; i++) {
+          if (hueBins[i] > bestCount) { bestCount = hueBins[i]; bestBin = i; }
+        }
+        const feltHue = bestBin * 10 + 5;
+        state.feltHue = feltHue;
+
+        const rowCounts = new Int32Array(sh);
+        const colCounts = new Int32Array(sw);
+        const feltMask = new Uint8Array(sw * sh);
+        const tol = state.params.hueTol;
+        let feltPixels = 0;
+        for (let y = 0; y < sh; y++) {
+          for (let x = 0; x < sw; x++) {
+            const idx = (y * sw + x) * 4;
+            const [hue, sVal, vVal] = rgbToHsv(sd[idx], sd[idx + 1], sd[idx + 2]);
+            if (sVal >= 24 && vVal >= 82 && hueDiff(hue, feltHue) <= Math.min(tol, 22)) {
+              feltMask[y * sw + x] = 1;
+              rowCounts[y]++; colCounts[x]++;
+              feltPixels++;
+            }
+          }
+        }
+        state.feltConfidence = Math.min(99, Math.round((feltPixels / (sw * sh)) * 215));
+
+        const minRow = Math.max(8, Math.floor(sw * 0.25));
+        const minCol = Math.max(8, Math.floor(sh * 0.22));
+        let top = 0, bottom = sh - 1, left = 0, right = sw - 1;
+        while (top < sh - 1 && rowCounts[top] < minRow) top++;
+        while (bottom > top && rowCounts[bottom] < minRow) bottom--;
+        while (left < sw - 1 && colCounts[left] < minCol) left++;
+        while (right > left && colCounts[right] < minCol) right--;
+
+        if (right - left < sw * 0.25 || bottom - top < sh * 0.25) {
+          left = Math.round(sw * 0.14); right = Math.round(sw * 0.86);
+          top = Math.round(sh * 0.18); bottom = Math.round(sh * 0.88);
+        }
+
+        state.table = {
+          left: Math.round(left / workScale),
+          top: Math.round(top / workScale),
+          right: Math.round(right / workScale),
+          bottom: Math.round(bottom / workScale)
+        };
+
+        // Step 2: Ball blob detection inside felt bounds
+        const ballMask = new Uint8Array(sw * sh);
+        state.maskCanvas.width = sw; state.maskCanvas.height = sh;
+        const mctx = state.maskCanvas.getContext('2d');
+        const mImg = mctx.createImageData(sw, sh);
+        const md = mImg.data;
+        const whiteThresh = state.params.whiteThresh;
+        const minSat = state.params.minSat;
+
+        for (let y = 0; y < sh; y++) {
+          for (let x = 0; x < sw; x++) {
+            const p = y * sw + x;
+            const idx = p * 4;
+            const inside = x >= left + 2 && x <= right - 2 && y >= top + 2 && y <= bottom - 2;
+            const isFelt = feltMask[p] === 1;
+            if (inside && !isFelt) {
+              const [, sVal, vVal] = rgbToHsv(sd[idx], sd[idx + 1], sd[idx + 2]);
+              const isWhite = vVal >= whiteThresh - 10 && sVal <= 28;
+              const isColored = sVal >= minSat && vVal >= 45;
+              const isDarkBall = vVal <= 48;
+              if (isWhite || isColored || isDarkBall) {
+                ballMask[p] = 1;
+                md[idx] = isWhite ? 255 : (isColored ? 250 : 96);
+                md[idx + 1] = isWhite ? 255 : (isColored ? 204 : 165);
+                md[idx + 2] = isWhite ? 255 : (isColored ? 21 : 250);
+                md[idx + 3] = 220;
+                continue;
+              }
+            }
+            if (isFelt) {
+              md[idx] = 10; md[idx + 1] = 65; md[idx + 2] = 80; md[idx + 3] = 255;
+            } else {
+              md[idx] = 12; md[idx + 1] = 16; md[idx + 2] = 26; md[idx + 3] = 255;
+            }
+          }
+        }
+        mctx.putImageData(mImg, 0, 0);
+
+        const visited = new Uint8Array(sw * sh);
+        const targetR = Math.max(2.5, state.params.ballRadius * workScale);
+        const minArea = Math.max(5, Math.PI * targetR * targetR * 0.20);
+        const maxArea = Math.PI * targetR * targetR * 3.0;
+        const candidates = [];
+        const qx = new Int32Array(sw * sh);
+        const qy = new Int32Array(sw * sh);
+
+        for (let y = top + 2; y <= bottom - 2; y++) {
+          for (let x = left + 2; x <= right - 2; x++) {
+            const start = y * sw + x;
+            if (!ballMask[start] || visited[start]) continue;
+            let head = 0, tail = 0;
+            qx[tail] = x; qy[tail] = y; tail++;
+            visited[start] = 1;
+            let sumX = 0, sumY = 0, minX = x, maxX = x, minY = y, maxY = y;
+            let sumR = 0, sumG = 0, sumB = 0, brightW = 0;
+            while (head < tail) {
+              const cx = qx[head], cy = qy[head]; head++;
+              sumX += cx; sumY += cy;
+              if (cx < minX) minX = cx; if (cx > maxX) maxX = cx;
+              if (cy < minY) minY = cy; if (cy > maxY) maxY = cy;
+              const ci = (cy * sw + cx) * 4;
+              sumR += sd[ci]; sumG += sd[ci + 1]; sumB += sd[ci + 2];
+              if (sd[ci] >= 200 && sd[ci + 1] >= 200 && sd[ci + 2] >= 200) brightW++;
+              for (const [nx, ny] of [[cx - 1, cy], [cx + 1, cy], [cx, cy - 1], [cx, cy + 1]]) {
+                if (nx >= left && nx <= right && ny >= top && ny <= bottom) {
+                  const np = ny * sw + nx;
+                  if (ballMask[np] && !visited[np]) { visited[np] = 1; qx[tail] = nx; qy[tail] = ny; tail++; }
+                }
+              }
+            }
+            const area = tail;
+            if (area < minArea || area > maxArea) continue;
+            const bw = maxX - minX + 1, bh = maxY - minY + 1;
+            if (Math.max(bw, bh) / Math.max(1, Math.min(bw, bh)) > 1.75) continue;
+
+            const cx = sumX / area, cy = sumY / area;
+            const nearTB = (cy - top < targetR * 0.9) || (bottom - cy < targetR * 0.9);
+            const nearLR = (cx - left < targetR * 0.9) || (right - cx < targetR * 0.9);
+            const nearMid = Math.abs(cx - (left + right) / 2) < targetR * 1.4;
+            if ((nearTB && nearLR) || (nearTB && nearMid)) continue;
+
+            const avgR = sumR / area, avgG = sumG / area, avgB = sumB / area;
+            const [, avgSat, avgVal] = rgbToHsv(avgR, avgG, avgB);
+            const whiteScore = (brightW / area) * 1.4 + (1 - avgSat / 100) * (avgVal / 255);
+            candidates.push({
+              x: cx / workScale,
+              y: cy / workScale,
+              r: Math.sqrt(area / Math.PI) / workScale,
+              whiteScore,
+              isCue: false
+            });
+          }
+        }
+
+        let detectedCue = null;
+        if (candidates.length > 0) {
+          candidates.sort((a, b) => b.whiteScore - a.whiteScore);
+          if (candidates[0].whiteScore > 0.55) {
+            candidates[0].isCue = true;
+            detectedCue = candidates[0];
+          }
+        }
+        state.detectedBalls = candidates;
+
+        // Step 3: Full-resolution Dark-Border Sandwich White Line Detection!
+        detectInGameWhiteLine(w, h, lum, sat, detectedCue, candidates);
+
+        // Assign active cue, aimTarget, b1, b2
+        if (state.params.autoAssign) {
+          if (detectedCue) {
+            state.cue = { x: detectedCue.x, y: detectedCue.y };
+          }
+          if (state.params.lockWhiteLine && state.whiteLine.found && state.whiteLine.mainDir) {
+            const wl = state.whiteLine;
+            if (wl.ghost && wl.stubFound && wl.stubDir) {
+              // EXACT in-game lock: Ball 1 sits along ghost -> stubDir at distance 2*R!
+              // Also check if a real detected colored ball is right near that spot to refine sub-pixel center
+              const rEst = wl.ghostRadius || state.params.ballRadius;
+              const estB1 = {
+                x: wl.ghost.x + wl.stubDir.x * (rEst * 2),
+                y: wl.ghost.y + wl.stubDir.y * (rEst * 2)
+              };
+              let bestBall = null, bestD = rEst * 1.3;
+              for (const b of candidates) {
+                if (b.isCue) continue;
+                const d = dist(b, estB1);
+                if (d < bestD) { bestD = d; bestBall = b; }
+              }
+              state.b1 = bestBall ? { x: bestBall.x, y: bestBall.y } : estB1;
+              state.aimTarget = { x: wl.ghost.x, y: wl.ghost.y };
+            } else if (wl.ghost) {
+              state.aimTarget = { x: wl.ghost.x, y: wl.ghost.y };
+            } else {
+              state.aimTarget = {
+                x: state.cue.x + wl.mainDir.x * 200,
+                y: state.cue.y + wl.mainDir.y * 200
+              };
+            }
+            // Check if there is a combo ball (Ball 2) along Ball 1's path
+            const others = candidates.filter((b) => !b.isCue && dist(b, state.b1) > state.params.ballRadius * 1.2);
+            if (others.length > 0) {
+              others.sort((a, b) => dist(a, state.b1) - dist(b, state.b1));
+              state.b2 = { x: others[0].x, y: others[0].y };
+              state.hasB2 = true;
+            } else {
+              state.hasB2 = false;
+            }
+          } else if (candidates.length > 0) {
+            const others = candidates.filter((b) => !b.isCue);
+            if (others.length > 0) {
+              others.sort((a, b) => dist(a, state.cue) - dist(b, state.cue));
+              state.b1 = { x: others[0].x, y: others[0].y };
+              state.aimTarget = { x: others[0].x, y: others[0].y };
+              if (others.length > 1) {
+                state.b2 = { x: others[1].x, y: others[1].y };
+                state.hasB2 = true;
+              } else {
+                state.hasB2 = false;
+              }
+            }
+          }
+        }
+
+        render();
+      }
+
+      // Dark-Border Sandwich White Line Detector (Full Resolution)
+      function detectInGameWhiteLine(w, h, lum, sat, detectedCue, ballCandidates) {
+        const wl = {
+          found: false,
+          sandwichCount: 0,
+          mainInliers: 0,
+          stubInliers: 0,
+          cueStart: null,
+          cueEnd: null,
+          mainDir: null,
+          mainAngleDeg: null,
+          ghost: null,
+          ghostRadius: null,
+          stubFound: false,
+          stubStart: null,
+          stubEnd: null,
+          stubDir: null,
+          stubAngleDeg: null,
+          deflectDir: null
+        };
+
+        const whiteMin = state.params.whiteThresh;
+        const darkMax = state.params.outlineThresh;
+        const t = state.table;
+        const xMin = Math.max(5, t.left + 6);
+        const xMax = Math.min(w - 6, t.right - 6);
+        const yMin = Math.max(5, t.top + 6);
+        const yMax = Math.min(h - 6, t.bottom - 6);
+
+        // Prepare line debug mask canvas
+        state.lineMaskCanvas.width = w;
+        state.lineMaskCanvas.height = h;
+        const lmCtx = state.lineMaskCanvas.getContext('2d');
+        lmCtx.drawImage(state.imgCanvas, 0, 0);
+        lmCtx.fillStyle = 'rgba(5, 10, 20, 0.72)';
+        lmCtx.fillRect(0, 0, w, h);
+        const lmImg = lmCtx.getImageData(0, 0, w, h);
+        const lmd = lmImg.data;
+
+        const pts = [];
+        const axes = [[1, 0], [0, 1], [1, 1], [1, -1]];
+
+        for (let y = yMin; y <= yMax; y++) {
+          const rowOff = y * w;
+          for (let x = xMin; x <= xMax; x++) {
+            const p = rowOff + x;
+            if (lum[p] < whiteMin || sat[p] > 28) continue;
+
+            // Check dark-border sandwich along any of 4 directions (±1..4px)
+            let isSandwich = false;
+            for (let a = 0; a < 4; a++) {
+              const dy = axes[a][0];
+              const dx = axes[a][1];
+              let posDark = false;
+              let negDark = false;
+              for (let k = 1; k <= 4; k++) {
+                const y1 = y + dy * k, x1 = x + dx * k;
+                const y2 = y - dy * k, x2 = x - dx * k;
+                if (lum[y1 * w + x1] <= darkMax) posDark = true;
+                if (lum[y2 * w + x2] <= darkMax) negDark = true;
+                if (posDark && negDark) { isSandwich = true; break; }
+              }
+              if (isSandwich) break;
+            }
+
+            if (isSandwich) {
+              pts.push({ x, y });
+              const oi = p * 4;
+              lmd[oi] = 34; lmd[oi + 1] = 211; lmd[oi + 2] = 238; lmd[oi + 3] = 255; // Bright cyan mask
+            }
+          }
+        }
+
+        wl.sandwichCount = pts.length;
+        if (pts.length < 25) {
+          lmCtx.putImageData(lmImg, 0, 0);
+          state.whiteLine = wl;
+          return;
+        }
+
+        // 1. RANSAC for Main Cue Guideline (longest collinear white-sandwich line)
+        const rand = mulberry32(421337);
+        let bestInliers = [];
+        for (let iter = 0; iter < 420; iter++) {
+          const i = Math.floor(rand() * pts.length);
+          const j = Math.floor(rand() * pts.length);
+          if (i === j) continue;
+          const p1 = pts[i], p2 = pts[j];
+          const dx = p2.x - p1.x, dy = p2.y - p1.y;
+          const len = Math.hypot(dx, dy);
+          if (len < 32) continue;
+          const nx = -dy / len, ny = dx / len;
+          const inliers = [];
+          for (let k = 0; k < pts.length; k++) {
+            const d = Math.abs((pts[k].x - p1.x) * nx + (pts[k].y - p1.y) * ny);
+            if (d <= 2.4) inliers.push(k);
+          }
+          if (inliers.length > bestInliers.length) {
+            bestInliers = inliers;
+          }
+        }
+
+        if (bestInliers.length < 22) {
+          lmCtx.putImageData(lmImg, 0, 0);
+          state.whiteLine = wl;
+          return;
+        }
+
+        const inlierSet = new Set(bestInliers);
+        const mainPts = bestInliers.map((idx) => pts[idx]);
+        const line = pcaLine(mainPts);
+        let dx = line.dx, dy = line.dy;
+
+        // If we have a detected cue ball, orient direction away from cue ball toward majority of mainPts
+        const cuePt = detectedCue ? { x: detectedCue.x, y: detectedCue.y } : null;
+        if (cuePt) {
+          let posCount = 0, negCount = 0;
+          for (const p of mainPts) {
+            const proj = (p.x - cuePt.x) * dx + (p.y - cuePt.y) * dy;
+            if (proj > 12) posCount++;
+            else if (proj < -12) negCount++;
+          }
+          if (negCount > posCount) { dx = -dx; dy = -dy; }
+        }
+
+        // Filter out cue-stick white pixels BEHIND the cue ball!
+        const forwardPts = cuePt
+          ? mainPts.filter((p) => (p.x - cuePt.x) * dx + (p.y - cuePt.y) * dy >= -3)
+          : mainPts;
+
+        if (forwardPts.length < 18) {
+          lmCtx.putImageData(lmImg, 0, 0);
+          state.whiteLine = wl;
+          return;
+        }
+
+        // Compute start/end projections along main ray
+        let minProj = Infinity, maxProj = -Infinity;
+        for (const p of forwardPts) {
+          const pr = (p.x - line.mx) * dx + (p.y - line.my) * dy;
+          if (pr < minProj) minProj = pr;
+          if (pr > maxProj) maxProj = pr;
+        }
+        wl.found = true;
+        wl.mainInliers = forwardPts.length;
+        wl.mainDir = { x: dx, y: dy };
+        wl.mainAngleDeg = Math.atan2(dy, dx) * (180 / Math.PI);
+        wl.cueStart = cuePt ? { x: cuePt.x, y: cuePt.y } : { x: line.mx + dx * minProj, y: line.my + dy * minProj };
+        wl.cueEnd = { x: line.mx + dx * maxProj, y: line.my + dy * maxProj };
+
+        // Paint main line inliers bright emerald on lineMaskCanvas
+        for (const p of forwardPts) {
+          const oi = (p.y * w + p.x) * 4;
+          lmd[oi] = 16; lmd[oi + 1] = 235; lmd[oi + 2] = 150; lmd[oi + 3] = 255;
+        }
+
+        // 2. Ghost Ball Circle Detection: scan center along main ray near cueEnd!
+        const rGuess = state.params.ballRadius;
+        const rMin = Math.max(7, rGuess * 0.72);
+        const rMax = Math.min(34, rGuess * 1.28);
+        const endDist = Math.hypot(wl.cueEnd.x - wl.cueStart.x, wl.cueEnd.y - wl.cueStart.y);
+
+        // Candidate ghost points = sandwich pixels NOT strictly on the main line corridor, within reach of cueEnd
+        const remPts = [];
+        for (let k = 0; k < pts.length; k++) {
+          if (inlierSet.has(k)) continue;
+          const p = pts[k];
+          // Reject anything behind cue ball (cue stick!)
+          if (cuePt && (p.x - cuePt.x) * dx + (p.y - cuePt.y) * dy < 0) continue;
+          remPts.push(p);
+        }
+
+        let bestGhost = null;
+        let bestScore = 0;
+        // Scan t back from cueEnd (since cueEnd may touch far rim of ghost circle)
+        const scanStart = Math.max(rGuess, endDist - rMax * 2.2);
+        const scanEnd = endDist + rGuess * 0.6;
+        for (let tStep = scanStart; tStep <= scanEnd; tStep += 1.5) {
+          const cx = wl.cueStart.x + dx * tStep;
+          const cy = wl.cueStart.y + dy * tStep;
+          for (let rad = rMin; rad <= rMax; rad += 1.0) {
+            let votes = 0;
+            for (let m = 0; m < remPts.length; m++) {
+              const rp = remPts[m];
+              const d = Math.hypot(rp.x - cx, rp.y - cy);
+              if (Math.abs(d - rad) <= 2.2) votes++;
+            }
+            if (votes > bestScore) {
+              bestScore = votes;
+              bestGhost = { x: cx, y: cy, r: rad };
+            }
+          }
+        }
+
+        if (bestGhost && bestScore >= 12) {
+          wl.ghost = { x: bestGhost.x, y: bestGhost.y };
+          wl.ghostRadius = bestGhost.r;
+        } else {
+          // Fallback: ghost sits 1*R before cueEnd along ray
+          wl.ghost = { x: wl.cueEnd.x - dx * rGuess, y: wl.cueEnd.y - dy * rGuess };
+          wl.ghostRadius = rGuess;
+        }
+
+        // 3. Object Ball Impact Stub Detection ("បន្ទាត់ពេលប៉ះបាល់")!
+        // Look ONLY for sandwich pixels OUTSIDE the ghost ball ring (1.25R .. 10R from ghost center)
+        // and NOT on the main cue line, NOT on the cue stick!
+        const g = wl.ghost;
+        const gr = wl.ghostRadius;
+        const stubCandidates = [];
+        for (let m = 0; m < remPts.length; m++) {
+          const p = remPts[m];
+          const dg = Math.hypot(p.x - g.x, p.y - g.y);
+          if (dg < gr * 2.1 || dg > gr * 11.0) continue;
+          // Exclude pixels very close to the ghost ball ring circumference
+          stubCandidates.push(p);
+        }
+
+        if (stubCandidates.length >= 10) {
+          // Run RANSAC on stub candidates to find the strongest impact line!
+          let bestStub = [];
+          for (let iter = 0; iter < 300; iter++) {
+            const i = Math.floor(rand() * stubCandidates.length);
+            const j = Math.floor(rand() * stubCandidates.length);
+            if (i === j) continue;
+            const p1 = stubCandidates[i], p2 = stubCandidates[j];
+            const sdx = p2.x - p1.x, sdy = p2.y - p1.y;
+            const slen = Math.hypot(sdx, sdy);
+            if (slen < 10) continue;
+            const nx = -sdy / slen, ny = sdx / slen;
+            const inl = [];
+            for (let k = 0; k < stubCandidates.length; k++) {
+              const p = stubCandidates[k];
+              if (Math.abs((p.x - p1.x) * nx + (p.y - p1.y) * ny) <= 1.8) inl.push(k);
+            }
+            if (inl.length > bestStub.length) bestStub = inl;
+          }
+
+          if (bestStub.length >= 10) {
+            const sPts = bestStub.map((idx) => stubCandidates[idx]);
+            const sLine = pcaLine(sPts);
+            let sdx = sLine.dx, sdy = sLine.dy;
+
+            // Verify this stub ray passes near the ghost ball center (physics: object ball direction passes through ghost center!)
+            const perpDistToGhost = Math.abs((g.x - sLine.mx) * (-sdy) + (g.y - sLine.my) * sdx);
+            if (perpDistToGhost <= gr * 0.95) {
+              // Orient stub direction OUTWARD from ghost ball
+              const avgProj = sPts.reduce((acc, p) => acc + ((p.x - g.x) * sdx + (p.y - g.y) * sdy), 0) / sPts.length;
+              if (avgProj < 0) { sdx = -sdx; sdy = -sdy; }
+
+              let sMin = Infinity, sMax = -Infinity;
+              for (const p of sPts) {
+                const pr = (p.x - g.x) * sdx + (p.y - g.y) * sdy;
+                if (pr < sMin) sMin = pr;
+                if (pr > sMax) sMax = pr;
+              }
+              wl.stubFound = true;
+              wl.stubInliers = sPts.length;
+              wl.stubDir = { x: sdx, y: sdy };
+              wl.stubAngleDeg = Math.atan2(sdy, sdx) * (180 / Math.PI);
+              wl.stubStart = { x: g.x + sdx * sMin, y: g.y + sdy * sMin };
+              wl.stubEnd = { x: g.x + sdx * sMax, y: g.y + sdy * sMax };
+
+              // Paint detected impact stub bright YELLOW on lineMaskCanvas!
+              for (const p of sPts) {
+                const oi = (p.y * w + p.x) * 4;
+                lmd[oi] = 250; lmd[oi + 1] = 204; lmd[oi + 2] = 21; lmd[oi + 3] = 255;
+              }
+            }
+          }
+        }
+
+        lmCtx.putImageData(lmImg, 0, 0);
+        // Draw tiny ghost center crosshair on line mask only
+        if (wl.ghost) {
+          lmCtx.strokeStyle = '#38bdf8';
+          lmCtx.lineWidth = 1.5;
+          lmCtx.beginPath();
+          lmCtx.arc(wl.ghost.x, wl.ghost.y, wl.ghostRadius, 0, Math.PI * 2);
+          lmCtx.stroke();
+        }
+
+        state.whiteLine = wl;
+      }
+
+      // Raycast full geometric trajectory with rail reflections (NO power-bar truncation)
+      function traceRayWithBounces(start, dirX, dirY, radius, maxBounces) {
+        const minX = state.table.left + radius;
+        const maxX = state.table.right - radius;
+        const minY = state.table.top + radius;
+        const maxY = state.table.bottom - radius;
+        const pts = [{ x: start.x, y: start.y }];
+        let x = start.x, y = start.y;
+        let dx = dirX, dy = dirY;
+        const len = Math.hypot(dx, dy);
+        if (len < 1e-6) return pts;
+        dx /= len; dy /= len;
+        for (let b = 0; b <= maxBounces; b++) {
+          let tx = Infinity, ty = Infinity;
+          if (dx > 1e-6) tx = (maxX - x) / dx;
+          else if (dx < -1e-6) tx = (minX - x) / dx;
+          if (dy > 1e-6) ty = (maxY - y) / dy;
+          else if (dy < -1e-6) ty = (minY - y) / dy;
+          const t = Math.min(tx, ty);
+          if (!isFinite(t) || t <= 0) break;
+          x += dx * t; y += dy * t;
+          pts.push({ x, y });
+          if (tx < ty) dx = -dx; else dy = -dy;
+        }
+        return pts;
+      }
+
+      function rayCircleHit(origin, dx, dy, center, hitRadius) {
+        const ocX = origin.x - center.x;
+        const ocY = origin.y - center.y;
+        const b = ocX * dx + ocY * dy;
+        const c = ocX * ocX + ocY * ocY - hitRadius * hitRadius;
+        const disc = b * b - c;
+        if (disc < 0) return null;
+        const t = -b - Math.sqrt(disc);
+        return t > 0.5 ? t : null;
+      }
+
+      function drawPolyline(ctx, pts) {
+        if (pts.length < 2) return;
+        ctx.beginPath();
+        ctx.moveTo(pts[0].x, pts[0].y);
+        for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+        ctx.stroke();
+      }
+
+      function render() {
+        const ctx = stageCtx;
+        const w = state.imgW, h = state.imgH;
+        const r = state.params.ballRadius;
+        const lw = state.params.lineWidth;
+        const maxBounces = state.params.maxBounces;
+        const wl = state.whiteLine;
+
+        ctx.clearRect(0, 0, w, h);
+
+        if (state.viewMode === 'lineMask') {
+          ctx.drawImage(state.lineMaskCanvas, 0, 0, w, h);
+        } else if (state.viewMode === 'ballMask') {
+          ctx.drawImage(state.maskCanvas, 0, 0, w, h);
+        } else {
+          ctx.drawImage(state.imgCanvas, 0, 0, w, h);
+        }
+
+        // Optional CV debug markers (ONLY when explicitly enabled)
+        if (state.viewMode !== 'clean' || state.params.showDots) {
+          ctx.save();
+          ctx.strokeStyle = 'rgba(56, 189, 248, 0.7)';
+          ctx.lineWidth = 1;
+          ctx.setLineDash([4, 4]);
+          ctx.strokeRect(state.table.left, state.table.top, state.table.right - state.table.left, state.table.bottom - state.table.top);
+          ctx.setLineDash([]);
+          for (const b of state.detectedBalls) {
+            ctx.beginPath();
+            ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
+            ctx.strokeStyle = b.isCue ? '#ffffff' : 'rgba(250, 204, 21, 0.85)';
+            ctx.lineWidth = 1;
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+
+        // Decide aim direction & ghost ball (Exact In-Game White Line Lock vs Manual)
+        const usingLock = state.params.lockWhiteLine && wl.found && wl.mainDir && state.dragging === null;
+        let adx, ady, ghost, contact, nb1x, nb1y, hasHit1 = false;
+
+        if (usingLock && wl.ghost) {
+          adx = wl.mainDir.x;
+          ady = wl.mainDir.y;
+          ghost = { x: wl.ghost.x, y: wl.ghost.y };
+          if (wl.stubFound && wl.stubDir) {
+            hasHit1 = true;
+            nb1x = wl.stubDir.x;
+            nb1y = wl.stubDir.y;
+            const gr = wl.ghostRadius || r;
+            contact = { x: ghost.x + nb1x * gr, y: ghost.y + nb1y * gr };
+          } else {
+            // Check geometric hit against Ball 1 using exact locked cue ray
+            const tHit = rayCircleHit(state.cue, adx, ady, state.b1, r * 2);
+            if (tHit !== null) {
+              hasHit1 = true;
+              ghost = { x: state.cue.x + adx * tHit, y: state.cue.y + ady * tHit };
+              contact = { x: (ghost.x + state.b1.x) / 2, y: (ghost.y + state.b1.y) / 2 };
+              const b1len = Math.hypot(state.b1.x - ghost.x, state.b1.y - ghost.y) || 1;
+              nb1x = (state.b1.x - ghost.x) / b1len;
+              nb1y = (state.b1.y - ghost.y) / b1len;
+            }
+          }
+        } else {
+          // Manual aim/drag mode
+          adx = state.aimTarget.x - state.cue.x;
+          ady = state.aimTarget.y - state.cue.y;
+          const alen = Math.hypot(adx, ady) || 1;
+          adx /= alen; ady /= alen;
+          const tHit = rayCircleHit(state.cue, adx, ady, state.b1, r * 2);
+          if (tHit !== null) {
+            hasHit1 = true;
+            ghost = { x: state.cue.x + adx * tHit, y: state.cue.y + ady * tHit };
+            contact = { x: (ghost.x + state.b1.x) / 2, y: (ghost.y + state.b1.y) / 2 };
+            const b1len = Math.hypot(state.b1.x - ghost.x, state.b1.y - ghost.y) || 1;
+            nb1x = (state.b1.x - ghost.x) / b1len;
+            nb1y = (state.b1.y - ghost.y) / b1len;
+          }
+        }
+
+        state.cueAngleOut = Math.atan2(ady, adx) * (180 / Math.PI);
+        state.b1AngleOut = hasHit1 ? Math.atan2(nb1y, nb1x) * (180 / Math.PI) : null;
+        state.comboHit = false;
+
+        // Clean thin color-coded full geometric overlay (NO debug borders, NO pocket rings!)
+        ctx.save();
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+
+        if (hasHit1 && ghost) {
+          // 1. White cue path to ghost ball
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = lw;
+          ctx.beginPath();
+          ctx.moveTo(state.cue.x, state.cue.y);
+          ctx.lineTo(ghost.x, ghost.y);
+          ctx.stroke();
+
+          // Thin ghost ball circle
+          ctx.beginPath();
+          ctx.arc(ghost.x, ghost.y, (usingLock && wl.ghostRadius) ? wl.ghostRadius : r, 0, Math.PI * 2);
+          ctx.stroke();
+
+          // Contact point dot
+          ctx.fillStyle = '#ffffff';
+          ctx.beginPath();
+          ctx.arc(contact.x, contact.y, Math.max(2, lw * 1.1), 0, Math.PI * 2);
+          ctx.fill();
+
+          // Cue ball post-impact tangent path (thin white dashed, full rail bounce)
+          const cross = adx * nb1y - ady * nb1x;
+          const perpX = cross >= 0 ? nb1y : -nb1y;
+          const perpY = cross >= 0 ? -nb1x : nb1x;
+          const cueDeflectPts = traceRayWithBounces(ghost, perpX, perpY, r, Math.min(1, maxBounces));
+          if (cueDeflectPts.length > 1) {
+            ctx.save();
+            ctx.strokeStyle = 'rgba(255,255,255,0.78)';
+            ctx.lineWidth = Math.max(1, lw * 0.9);
+            ctx.setLineDash([5, 5]);
+            drawPolyline(ctx, cueDeflectPts);
+            ctx.restore();
+          }
+
+          // 2. Ball 1 full geometric trajectory (yellow) + check Ball 2 combo
+          const b1Start = (usingLock && wl.stubFound && wl.ghost)
+            ? { x: ghost.x + nb1x * ((wl.ghostRadius || r) * 2), y: ghost.y + nb1y * ((wl.ghostRadius || r) * 2) }
+            : state.b1;
+
+          const tHit2 = state.hasB2 ? rayCircleHit(b1Start, nb1x, nb1y, state.b2, r * 2) : null;
+          if (tHit2 !== null) {
+            state.comboHit = true;
+            const ghost2 = { x: b1Start.x + nb1x * tHit2, y: b1Start.y + nb1y * tHit2 };
+            const contact2 = { x: (ghost2.x + state.b2.x) / 2, y: (ghost2.y + state.b2.y) / 2 };
+
+            ctx.strokeStyle = '#facc15';
+            ctx.lineWidth = lw;
+            ctx.beginPath();
+            ctx.moveTo(b1Start.x, b1Start.y);
+            ctx.lineTo(ghost2.x, ghost2.y);
+            ctx.stroke();
+
+            ctx.beginPath();
+            ctx.arc(ghost2.x, ghost2.y, r, 0, Math.PI * 2);
+            ctx.stroke();
+
+            ctx.fillStyle = '#facc15';
+            ctx.beginPath();
+            ctx.arc(contact2.x, contact2.y, Math.max(2, lw * 1.1), 0, Math.PI * 2);
+            ctx.fill();
+
+            // 3. Ball 2 full combo trajectory (red)
+            const b2Pts = traceRayWithBounces(state.b2, state.b2.x - ghost2.x, state.b2.y - ghost2.y, r, maxBounces);
+            ctx.strokeStyle = '#ef4444';
+            ctx.lineWidth = lw;
+            drawPolyline(ctx, b2Pts);
+          } else {
+            const b1Pts = traceRayWithBounces(b1Start, nb1x, nb1y, r, maxBounces);
+            ctx.strokeStyle = '#facc15';
+            ctx.lineWidth = lw;
+            drawPolyline(ctx, b1Pts);
+          }
+        } else {
+          // No ball hit: full cue path with cushion reflections
+          const cuePts = traceRayWithBounces(state.cue, adx, ady, r, maxBounces);
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = lw;
+          drawPolyline(ctx, cuePts);
+        }
+
+        ctx.restore();
+        updateReadouts();
+      }
+
+      function normPt(p) {
+        if (!p) return null;
+        const tw = Math.max(1, state.table.right - state.table.left);
+        const th = Math.max(1, state.table.bottom - state.table.top);
+        return {
+          x: Number(((p.x - state.table.left) / tw).toFixed(4)),
+          y: Number(((p.y - state.table.top) / th).toFixed(4))
+        };
+      }
+
+      function updateReadouts() {
+        const wl = state.whiteLine;
+        const lockEl = document.getElementById('statLineLock');
+        lockEl.textContent = wl.found ? `LOCKED (${wl.mainInliers}px)` : 'Not Found';
+        lockEl.className = wl.found ? 'font-mono font-semibold text-emerald-400 mt-0.5' : 'font-mono font-semibold text-slate-400 mt-0.5';
+
+        const stubEl = document.getElementById('statStubLock');
+        stubEl.textContent = wl.stubFound ? `EXACT (${wl.stubInliers}px)` : 'Geometric';
+        stubEl.className = wl.stubFound ? 'font-mono font-semibold text-yellow-300 mt-0.5' : 'font-mono font-semibold text-slate-400 mt-0.5';
+
+        document.getElementById('statCueAngle').textContent = state.cueAngleOut !== null ? `${state.cueAngleOut.toFixed(2)}°` : '—';
+        document.getElementById('statB1Angle').textContent = state.b1AngleOut !== null ? `${state.b1AngleOut.toFixed(2)}°` : '—';
+
+        document.getElementById('statBalls').textContent = String(state.detectedBalls.length);
+        document.getElementById('statFelt').textContent = `${state.feltConfidence}% (H:${state.feltHue}°)`;
+        document.getElementById('statCombo').textContent = state.comboHit ? 'Yes' : 'No';
+        document.getElementById('statCombo').className = state.comboHit
+          ? 'font-mono font-semibold text-red-400 mt-0.5'
+          : 'font-mono font-semibold text-slate-400 mt-0.5';
+
+        document.getElementById('boundLT').textContent = `${state.table.left},${state.table.top}`;
+        document.getElementById('boundRB').textContent = `${state.table.right},${state.table.bottom}`;
+        document.getElementById('posCue').textContent = `${Math.round(state.cue.x)},${Math.round(state.cue.y)}`;
+        document.getElementById('posGhost').textContent = wl.ghost ? `${Math.round(wl.ghost.x)},${Math.round(wl.ghost.y)}` : '—';
+        document.getElementById('posB1').textContent = `${Math.round(state.b1.x)},${Math.round(state.b1.y)}`;
+        document.getElementById('posB2').textContent = state.hasB2 ? `${Math.round(state.b2.x)},${Math.round(state.b2.y)}` : '—';
+        document.getElementById('statusBadge').textContent =
+          `Line: ${wl.found ? 'LOCKED' : 'MANUAL'} | Stub: ${wl.stubFound ? 'EXACT' : 'EST'} | Balls: ${state.detectedBalls.length}`;
+
+        updateExportCode();
+      }
+
+      function updateExportCode() {
+        const p = state.params;
+        const wl = state.whiteLine;
+        const payload = {
+          image: { width: state.imgW, height: state.imgH },
+          table_bounds_px: state.table,
+          in_game_white_line: {
+            found: wl.found,
+            main_angle_deg: wl.mainAngleDeg !== null ? Number(wl.mainAngleDeg.toFixed(3)) : null,
+            ghost_ball_px: wl.ghost ? { x: Number(wl.ghost.x.toFixed(1)), y: Number(wl.ghost.y.toFixed(1)), r: Number((wl.ghostRadius || p.ballRadius).toFixed(1)) } : null,
+            impact_stub_found: wl.stubFound,
+            impact_stub_angle_deg: wl.stubAngleDeg !== null ? Number(wl.stubAngleDeg.toFixed(3)) : null,
+            sandwich_pixels: wl.sandwichCount
+          },
+          cv_config: {
+            felt_hue_deg: state.feltHue,
+            felt_hue_tol_deg: p.hueTol,
+            ball_radius_px: p.ballRadius,
+            white_line_lum_min: p.whiteThresh,
+            line_dark_outline_lum_max: p.outlineThresh,
+            min_ball_saturation: p.minSat
+          },
+          normalized: {
+            cue: normPt(state.cue),
+            ghost: normPt(wl.ghost),
+            ball_1: normPt(state.b1)
+          },
+          combo_detected: state.comboHit
+        };
+
+        if (state.exportTab === 'json') {
+          codeOutput.textContent = JSON.stringify(payload, null, 2);
+        } else if (state.exportTab === 'python') {
+          codeOutput.textContent = `# OpenCV calibrated parameters for In-Game White Line Sandwich Detector
+FELT_HUE_CV = ${Math.round(state.feltHue / 2)}
+FELT_HUE_TOL = ${Math.round(p.hueTol / 2)}
+BALL_RADIUS_PX = ${p.ballRadius}
+WHITE_LINE_LUM_MIN = ${p.whiteThresh}
+LINE_DARK_OUTLINE_MAX = ${p.outlineThresh}
+TABLE_BOUNDS = (${state.table.left}, ${state.table.top}, ${state.table.right}, ${state.table.bottom})
+
+# Detected White Line Results
+MAIN_ANGLE_DEG = ${payload.in_game_white_line.main_angle_deg}
+STUB_ANGLE_DEG = ${payload.in_game_white_line.impact_stub_angle_deg}
+GHOST_BALL = ${wl.ghost ? `(${wl.ghost.x.toFixed(1)}, ${wl.ghost.y.toFixed(1)})` : 'None'}`;
+        } else {
+          codeOutput.textContent = `// Kotlin Android Aim Assist Config (White Line Sandwich Detector)
+data class WhiteLineCvConfig(
+    val feltHueDeg: Float = ${state.feltHue}f,
+    val ballRadiusPx: Float = ${p.ballRadius}f,
+    val whiteLineLumMin: Int = ${p.whiteThresh},
+    val lineDarkOutlineMax: Int = ${p.outlineThresh},
+    val lockWhiteLine: Boolean = ${p.lockWhiteLine},
+    val maxBounces: Int = ${p.maxBounces}
+)
+
+// Detected: cueAngle=${payload.in_game_white_line.main_angle_deg}f, stubAngle=${payload.in_game_white_line.impact_stub_angle_deg}f`;
+        }
+      }
+
+      // Pointer handlers
+      function getCanvasPoint(e) {
+        const rect = stageCanvas.getBoundingClientRect();
+        const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+        const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+        return {
+          x: ((clientX - rect.left) / rect.width) * stageCanvas.width,
+          y: ((clientY - rect.top) / rect.height) * stageCanvas.height
+        };
+      }
+
+      stageCanvas.addEventListener('pointerdown', (e) => {
+        const pt = getCanvasPoint(e);
+        const r = Math.max(18, state.params.ballRadius * 1.45);
+        if (state.mode === 'cue') { state.cue = pt; state.dragging = 'cue'; render(); return; }
+        if (state.mode === 'b1') { state.b1 = pt; state.dragging = 'b1'; render(); return; }
+        if (state.mode === 'b2') { state.b2 = pt; state.hasB2 = true; state.dragging = 'b2'; render(); return; }
+        if (dist(pt, state.cue) <= r) state.dragging = 'cue';
+        else if (dist(pt, state.b1) <= r) state.dragging = 'b1';
+        else if (state.hasB2 && dist(pt, state.b2) <= r) state.dragging = 'b2';
+        else { state.dragging = 'aim'; state.aimTarget = pt; render(); }
+      });
+
+      window.addEventListener('pointermove', (e) => {
+        if (!state.dragging) return;
+        const pt = getCanvasPoint(e);
+        if (state.dragging === 'cue') state.cue = pt;
+        else if (state.dragging === 'b1') state.b1 = pt;
+        else if (state.dragging === 'b2') state.b2 = pt;
+        else state.aimTarget = pt;
+        render();
+      });
+
+      window.addEventListener('pointerup', () => { state.dragging = null; });
+
+      // Upload & Drag/Drop
+      fileInput.addEventListener('change', (e) => {
+        if (e.target.files && e.target.files[0]) {
+          loadImageFile(e.target.files[0]);
+          e.target.value = '';
+        }
+      });
+
+      dropZone.addEventListener('dragover', (e) => { e.preventDefault(); dragOverlay.classList.remove('hidden'); });
+      dropZone.addEventListener('dragleave', () => { dragOverlay.classList.add('hidden'); });
+      dropZone.addEventListener('drop', (e) => {
+        e.preventDefault();
+        dragOverlay.classList.add('hidden');
+        if (e.dataTransfer.files && e.dataTransfer.files[0]) loadImageFile(e.dataTransfer.files[0]);
+      });
+
+      // Mode buttons
+      document.querySelectorAll('.mode-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.mode = btn.dataset.mode;
+          document.querySelectorAll('.mode-btn').forEach((b) => {
+            b.className = b.dataset.mode === state.mode
+              ? 'mode-btn px-2.5 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer bg-emerald-600 text-white'
+              : 'mode-btn px-2.5 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer bg-slate-800 text-slate-300 hover:bg-slate-700';
+          });
+        });
+      });
+
+      // Export tabs
+      document.querySelectorAll('.export-tab').forEach((tab) => {
+        tab.addEventListener('click', () => {
+          state.exportTab = tab.dataset.export;
+          document.querySelectorAll('.export-tab').forEach((t) => {
+            t.className = t.dataset.export === state.exportTab
+              ? 'export-tab px-2.5 py-1 bg-slate-700 text-white font-medium cursor-pointer'
+              : 'export-tab px-2.5 py-1 bg-slate-900 text-slate-400 hover:text-white cursor-pointer';
+          });
+          updateExportCode();
+        });
+      });
+
+      // 3-way view toggle: clean -> lineMask -> ballMask
+      document.getElementById('btnViewToggle').addEventListener('click', (e) => {
+        if (state.viewMode === 'clean') {
+          state.viewMode = 'lineMask';
+          e.currentTarget.textContent = 'Overlay: Line Mask (បន្ទាត់សរ)';
+        } else if (state.viewMode === 'lineMask') {
+          state.viewMode = 'ballMask';
+          e.currentTarget.textContent = 'Overlay: Ball & Felt Mask';
+        } else {
+          state.viewMode = 'clean';
+          e.currentTarget.textContent = 'Overlay: ស្អាត (Clean)';
+        }
+        render();
+      });
+
+      document.getElementById('btnDemo').addEventListener('click', loadDemoTable);
+      document.getElementById('btnAutoDetect').addEventListener('click', () => {
+        runDetection();
+        showToast(state.whiteLine.found
+          ? `ចាប់បានបន្ទាត់សរ (${state.whiteLine.mainAngleDeg.toFixed(2)}°)`
+          : `ស្គាល់បាន ${state.detectedBalls.length} បាល់`);
+      });
+
+      document.getElementById('btnCopy').addEventListener('click', () => {
+        const text = codeOutput.textContent || '';
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(() => showToast('បាន Copy Code រួចរាល់!'), () => fallbackCopy(text));
+        } else fallbackCopy(text);
+      });
+
+      function fallbackCopy(text) {
+        const ta = document.createElement('textarea');
+        ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+        document.body.appendChild(ta); ta.select();
+        try { document.execCommand('copy'); showToast('បាន Copy Code រួចរាល់!'); }
+        catch (err) { showToast('Copy មិនបានសម្រេច'); }
+        document.body.removeChild(ta);
+      }
+
+      // Sliders & checkboxes
+      function bindSlider(id, valId, key, reDetect) {
+        const el = document.getElementById(id);
+        const vel = document.getElementById(valId);
+        el.addEventListener('input', () => {
+          const num = parseFloat(el.value);
+          state.params[key] = num;
+          vel.textContent = String(num);
+          if (reDetect) runDetection();
+          else render();
+        });
+      }
+
+      bindSlider('inpRadius', 'valRadius', 'ballRadius', true);
+      bindSlider('inpWhite', 'valWhite', 'whiteThresh', true);
+      bindSlider('inpOutline', 'valOutline', 'outlineThresh', true);
+      bindSlider('inpHueTol', 'valHueTol', 'hueTol', true);
+      bindSlider('inpSat', 'valSat', 'minSat', true);
+      bindSlider('inpLineWidth', 'valLineWidth', 'lineWidth', false);
+      bindSlider('inpBounces', 'valBounces', 'maxBounces', false);
+
+      document.getElementById('chkLockLine').addEventListener('change', (e) => {
+        state.params.lockWhiteLine = e.target.checked;
+        runDetection();
+      });
+      document.getElementById('chkAutoAssign').addEventListener('change', (e) => {
+        state.params.autoAssign = e.target.checked;
+      });
+      document.getElementById('chkShowDots').addEventListener('change', (e) => {
+        state.params.showDots = e.target.checked;
+        render();
+      });
+
+      document.getElementById('btnResetParams').addEventListener('click', () => {
+        state.params.ballRadius = 12.5;
+        state.params.whiteThresh = 200;
+        state.params.outlineThresh = 90;
+        state.params.hueTol = 26;
+        state.params.minSat = 32;
+        state.params.lineWidth = 1.5;
+        state.params.maxBounces = 2;
+        document.getElementById('inpRadius').value = '12.5'; document.getElementById('valRadius').textContent = '12.5';
+        document.getElementById('inpWhite').value = '200'; document.getElementById('valWhite').textContent = '200';
+        document.getElementById('inpOutline').value = '90'; document.getElementById('valOutline').textContent = '90';
+        document.getElementById('inpHueTol').value = '26'; document.getElementById('valHueTol').textContent = '26';
+        document.getElementById('inpSat').value = '32'; document.getElementById('valSat').textContent = '32';
+        document.getElementById('inpLineWidth').value = '1.5'; document.getElementById('valLineWidth').textContent = '1.5';
+        document.getElementById('inpBounces').value = '2'; document.getElementById('valBounces').textContent = '2';
+        runDetection();
+        showToast('កំណត់តម្លៃដើមវិញរួចរាល់');
+      });
+
+      window.addEventListener('load', loadDemoTable);
+    })();
+  </script>
+</body>
+</html>
